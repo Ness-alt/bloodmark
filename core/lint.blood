@@ -1,0 +1,201 @@
+namespace core
+
+/// Vault lint rules. Rule ideas are inspired by raythurman2386/muninn-vault-lint (MIT); this is our own implementation.
+@derive(Copy, Eq)
+pub enum LintKind { BrokenLink, BadFragment, DuplicateTitle }
+
+/// One problem: the note, byte offset and 1-based line it sits at, and a short detail.
+pub struct LintIssue { path: str, offset: u64, line: u64, kind: LintKind, detail: str }
+
+pub fn lint_kind_name(k: LintKind) -> str {
+    match k {
+        .BrokenLink => "Broken link"
+        .BadFragment => "Bad heading"
+        .DuplicateTitle => "Duplicate title"
+    }
+}
+
+priv fn kind_rank(k: LintKind) -> u8 {
+    match k {
+        .BrokenLink => 0u8
+        .BadFragment => 1u8
+        .DuplicateTitle => 2u8
+    }
+}
+
+/// A heading of a note: level, plain text, byte offset of its block.
+pub struct Head { level: u8, text: str, offset: u64 }
+
+priv fn plain_inline(mut sc: md.Inlines, d: [u8]) -> str {
+    let out: str = ""
+    sc.parse(d, |inl: md.Inline| {
+        match inl {
+            .Text { text } => out.push(std.text.from_utf8_lossy(text))
+            .Code { text } => out.push(std.text.from_utf8_lossy(text))
+            .Autolink { text, .. } => out.push(std.text.from_utf8_lossy(text))
+            .Break { .. } => out.push(" ")
+            _ => {}
+        }
+    })
+    out
+}
+
+/// ATX and setext headings of `src` (frontmatter skipped), in source order. md ignores headings inside code.
+priv fn headings(src: str) -> Vec<Head> {
+    let out: Vec<Head> = []
+    let fm: u64 = frontmatter_len(src)
+    let rv: view str = src[fm..src.len()]
+    let rest: str = rv.to_owned()
+    md.parse_events(rest, .Gfm, |batch, mut sc| {
+        for i in 0u64..batch.events.len {
+            let ev: md.Block = batch.events[i]
+            match ev {
+                .Heading { level, text } => {
+                    out.push(Head { level: level.to_u8(), text: std.text.trim(plain_inline(mut sc, text.slice(batch.text))), offset: fm + batch.sources[i].start })
+                }
+                _ => {}
+            }
+        }
+    })
+    out
+}
+
+priv fn has_heading(hs: Vec<Head>, want: str) -> bool {
+    let w: str = std.text.lower(std.text.trim(want))
+    for h in hs { if std.text.lower(h.text.clone()) == w { return true } }
+    false
+}
+
+/// Line number of byte `at`, counting from a known (offset, line) point at or before it.
+priv fn line_from(text: str, from: u64, line: u64, at: u64) -> u64 {
+    let n: u64 = line
+    let i: u64 = from
+    while i < at && i < text.len() {
+        if text.byte(i) == '\n' { n = n + 1u64 }
+        i = i + 1u64
+    }
+    n
+}
+
+priv fn insert_sorted(mut out: Vec<LintIssue>, move it: LintIssue) {
+    let at: u64 = out.len()
+    for k in 0u64..out.len() {
+        let o: LintIssue = out[k].clone()
+        if o.offset > it.offset || (o.offset == it.offset && kind_rank(o.kind) > kind_rank(it.kind)) { at = k; break }
+    }
+    let tail: Vec<LintIssue> = []
+    for k in at..out.len() { tail.push(out[k].clone()) }
+    let keep: Vec<LintIssue> = []
+    for k in 0u64..at { keep.push(out[k].clone()) }
+    keep.push(it)
+    for t in tail { keep.push(t.clone()) }
+    out = keep
+}
+
+priv fn join_paths(ps: Vec<str>, skip: str) -> str {
+    let out: str = ""
+    let n: u64 = 0u64
+    for p in ps {
+        if p == skip { continue }
+        if n > 0u64 { out.push(", ") }
+        out.push(p)
+        n = n + 1u64
+    }
+    out
+}
+
+/// Parsed headings per note from the previous run, so an edit re-parses only the notes whose text changed.
+pub struct LintMemo { paths: Vec<str>, texts: Vec<str>, heads: Vec<Vec<Head>> }
+
+pub fn LintMemo.new() -> LintMemo { LintMemo { paths: [], texts: [], heads: [] } }
+
+priv fn memo_at(m: LintMemo, path: str) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = m.paths.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        if m.paths[mid] < path { lo = mid + 1u64 } else { hi = mid }
+    }
+    if lo < m.paths.len() && m.paths[lo] == path { lo } else { m.paths.len() }
+}
+
+/// All problems in the vault, ordered by path then offset.
+/// - BrokenLink: a wikilink target that resolves to no note.
+/// - BadFragment: `[[note#Heading]]` / `[[#Heading]]` where the note has no such heading (case-insensitive, trimmed).
+/// - DuplicateTitle: notes sharing an H1 (case-insensitive) or a filename stem across folders (makes `[[stem]]` ambiguous).
+pub fn lint(ix: Index) -> Vec<LintIssue> {
+    let (out, _m) = lint_with(ix, LintMemo.new())
+    out
+}
+
+/// `lint` that reuses (and returns) the heading memo: identical text for a path skips the markdown parse.
+pub fn lint_with(ix: Index, memo: LintMemo) -> (Vec<LintIssue>, LintMemo) {
+    let n: u64 = ix.paths.len()
+    let heads: Vec<Vec<Head>> = []
+    for k in 0u64..n {
+        let at: u64 = memo_at(memo, ix.paths[k].clone())
+        if at < memo.paths.len() && memo.texts[at] == ix.texts[k] { heads.push(memo.heads[at].clone()) } else { heads.push(headings(ix.texts[k].clone())) }
+    }
+    let next: LintMemo = LintMemo { paths: ix.paths.clone(), texts: ix.texts.clone(), heads: heads.clone() }
+    let stems: Vec<str> = []
+    let titles: Vec<str> = []
+    let title_at: Vec<u64> = []
+    for k in 0u64..n {
+        stems.push(std.text.lower(path_stem(ix.paths[k].clone())))
+        let t: str = ""
+        let at: u64 = 0u64
+        for h in heads[k].clone() { if h.level == 1u8 { t = std.text.lower(h.text.clone()); at = h.offset; break } }
+        titles.push(t)
+        title_at.push(at)
+    }
+    let by_path: Vec<str> = ix.paths.clone()
+    let out: Vec<LintIssue> = []
+    for i in 0u64..n {
+        let path: str = ix.paths[i].clone()
+        let text: str = ix.texts[i].clone()
+        let mine: Vec<LintIssue> = []
+        let seen_off: u64 = 0u64
+        let seen_line: u64 = 1u64
+        for l in ix.fwd[i].clone() {
+            let ln: u64 = line_from(text.clone(), seen_off, seen_line, l.offset)
+            seen_off = l.offset
+            seen_line = ln
+            let eol: u64 = l.offset
+            while eol < text.len() && text.byte(eol) != '\n' { eol = eol + 1u64 }
+            let sv: view str = text[l.offset..eol]
+            let ws: Vec<WikiLink> = find_wikilinks(sv.to_owned())
+            let frag: str = ""
+            if ws.len() > 0u64 && ws[0u64].has_heading {
+                let hv: view str = sv[ws[0u64].heading_start..ws[0u64].heading_end]
+                frag = std.text.trim(hv.to_owned())
+            }
+            let self_link: bool = l.target.len() == 0u64
+            if !self_link && l.path.len() == 0u64 {
+                insert_sorted(mut mine, LintIssue { path: path.clone(), offset: l.offset, line: ln, kind: .BrokenLink, detail: l.target.clone() })
+                continue
+            }
+            if frag.len() == 0u64 || frag.byte(0u64) == '^' { continue }
+            let ti: u64 = i
+            if !self_link { for k in 0u64..n { if by_path[k] == l.path { ti = k; break } } }
+            if !has_heading(heads[ti].clone(), frag.clone()) {
+                insert_sorted(mut mine, LintIssue { path: path.clone(), offset: l.offset, line: ln, kind: .BadFragment, detail: "${l.target}#${frag}" })
+            }
+        }
+        if titles[i].len() > 0u64 {
+            let others: Vec<str> = []
+            for k in 0u64..n { if k != i && titles[k] == titles[i] { others.push(ix.paths[k].clone()) } }
+            if others.len() > 0u64 {
+                let ln: u64 = line_from(text.clone(), 0u64, 1u64, title_at[i])
+                insert_sorted(mut mine, LintIssue { path: path.clone(), offset: title_at[i], line: ln, kind: .DuplicateTitle, detail: "H1 also in ${join_paths(others, "")}" })
+            }
+        }
+        let same: Vec<str> = []
+        let base: str = path_base(stems[i].clone())
+        for k in 0u64..n { if k != i && path_base(stems[k].clone()) == base { same.push(ix.paths[k].clone()) } }
+        if same.len() > 0u64 {
+            insert_sorted(mut mine, LintIssue { path: path.clone(), offset: 0u64, line: 1u64, kind: .DuplicateTitle, detail: "stem \"${base}\" also in ${join_paths(same, "")}" })
+        }
+        for m in mine { out.push(m.clone()) }
+    }
+    (out, next)
+}

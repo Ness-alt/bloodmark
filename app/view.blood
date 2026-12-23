@@ -279,9 +279,36 @@ priv fn draw_search(mut v: ui.View<Msg>, s: State, st: Sty) {
     }
 }
 
+/// Problems mode: issues grouped by note; each row is the kind and line, then a muted ellipsized detail. Click opens the note.
+priv fn draw_problems(mut v: ui.View<Msg>, s: State, st: Sty) {
+    v.text("phdr", "Problems (${s.lint.len()})", st.muted)
+    v.scroll("probs", ui.Box { h: .Fill, style: st.list }) { mut v =>
+        if s.lint.len() == 0u64 { v.text("none", "No problems", st.muted) }
+        let last: str = ""
+        for i in 0u64..s.lint.len() {
+            let p: core.LintIssue = s.lint[i].clone()
+            let name: str = core.path_stem(core.path_base(p.path.clone()))
+            if p.path != last {
+                last = p.path.clone()
+                v.text("g${i}", ellipsize(name.clone(), row_budget(0u64, false)), st.file_on_txt)
+            }
+            let kind: str = core.lint_kind_name(p.kind)
+            v.col("p${i}", ui.Box { h: .Hug, gap: 0.0, style: st.file }) { mut v =>
+                v.on_click(Msg.OpenHit(p.path.clone(), p.offset))
+                v.describe(0u8, "${kind} in ${name}, line ${p.line}: ${p.detail}")
+                v.row("top", ui.Box { h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+                    v.text("k", kind.clone(), st.file_txt)
+                    v.text("l", "  L${p.line}", st.muted)
+                }
+                v.text("d", ellipsize(p.detail.clone(), row_budget(0u64, false)), st.muted)
+            }
+        }
+    }
+}
+
 priv fn draw_sidebar(mut v: ui.View<Msg>, s: State, st: Sty) {
     v.col("side", ui.Box { w: .Fixed(260.0), h: .Fill, gap: 8.0, pad: ui.Insets.all(10.0), style: st.side }) { mut v =>
-        if s.searching { draw_search(mut v, s, st) } else {
+        if s.problems { draw_problems(mut v, s, st) } else if s.searching { draw_search(mut v, s, st) } else {
         if s.new_open {
             v.col("newbox", ui.Box { gap: 6.0 }) { mut v =>
                 v.field("newname", "folder/name.md", s.new_name.clone(), ui.FieldSpec { font: .Some(st.uif) }, { move t => Msg.NewName(t) })
@@ -501,6 +528,7 @@ priv fn draw_status(mut v: ui.View<Msg>, s: State, st: Sty) {
         v.text("load", s.load_text(), st.stxt)
         v.text("blocks", s.blocks_text(), st.stxt)
         if s.has_note { v.text("words", s.words_text(), st.stxt) }
+        v.button_box("problems", "Problems (${s.lint.len()})", .Hug, .Hug, st.cbtn, Msg.ProblemsToggle)
         if s.status.len() > 0u64 { v.text("msg", s.status.clone(), st.stxt) }
         v.rect("sp", ui.Box { w: .Fill })
         v.text("hints", hints_text(), st.stxt)
@@ -521,6 +549,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     for ch in [107u32, 75u32, 102u32, 70u32] { v.key(.Char { ch }, ui.Mods { cmd: true }, Msg.FocusFilter) }
     for ch in [110u32, 78u32] { v.key(.Char { ch }, ui.Mods { cmd: true }, Msg.NewKey) }
     for ch in [102u32, 70u32] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, Msg.SearchToggle) }
+    for ch in [112u32, 80u32] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, Msg.ProblemsToggle) }
     v.key(.Char { ch: 92u32 }, ui.Mods { cmd: true }, Msg.ToggleSide)
     for ch in [116u32, 84u32] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, Msg.ToggleTheme) }
     v.key(.Char { ch: 91u32 }, ui.Mods { cmd: true }, Msg.HistBack)

@@ -1,6 +1,6 @@
 # Bloodmark
 
-An experimental, local-only, Obsidian-style Markdown editor written in [Blood](https://github.com/anomalyco/blood) 0.0.19. It has a pure `core/` engine and a native `ui` shell, and ships with a 300-note fantasy "rock world" vault to explore.
+An experimental, local-only, Obsidian-style Markdown editor written in [Blood](https://github.com/anomalyco/blood) 0.0.20. It has a pure `core/` engine and a native `ui` shell, and ships with a 300-note fantasy "rock world" vault to explore.
 
 It has no network access, no telemetry and no subprocesses. The app only reads and writes `.md` files inside `./sandbox_notes/`; the bundled fonts are its only other reads.
 
@@ -19,7 +19,7 @@ It has no network access, no telemetry and no subprocesses. The app only reads a
 
 ## Requirements
 - macOS on Apple Silicon (tested on macOS 27).
-- Blood 0.0.19 installed at `~/.blood/bin/blood`. Older or newer versions are untested, and Blood has no compatibility guarantees before 1.0.
+- Blood 0.0.20 installed at `~/.blood/bin/blood` (0.0.19 also passed every check before the upgrade). Older or newer versions are untested, and Blood has no compatibility guarantees before 1.0.
 
 ## Build and run
 Run these from the repo root, because the vault and font paths are relative to it:
@@ -73,7 +73,7 @@ blood build -o /tmp/bloodmark app.main
 - **Smoke rig:** `scripts/smoke_rig.py` runs offscreen renders and timings.
 
 ## Limits
-- **Block editing:** a block is edited as one text field per line, because Blood's `ui` 0.0.19 has no multi-line input that the app can drive.
+- **Block editing:** a block is edited as one text field per line, because Blood's `ui` (as of 0.0.19) has no multi-line input that the app can drive.
 - **Links:** wikilinks appear as chips under their line, because `ui` has no inline styled text.
 - **Search results:** clicking a result opens the note but doesn't scroll to the match.
 - **Theme:** your choice isn't remembered between launches.

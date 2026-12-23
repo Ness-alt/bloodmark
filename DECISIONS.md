@@ -5,7 +5,7 @@
 - **Scope:** Local-only Markdown editor strictly sandboxed to `./sandbox_notes/`.
 
 ## D2 — Pre-Flight Toolchain & Capability Summary (verified 2026-12-22)
-- **Blood:** 0.0.19 (#54f5e63e) at `~/.blood/bin/blood`. It is not on a non-login shell PATH, so call it by absolute path. Source reference: `<blood-src>`.
+- **Blood:** 0.0.20 (#9858feae) since 2026-12-23; was 0.0.19 (#54f5e63e) at `~/.blood/bin/blood`. It is not on a non-login shell PATH, so call it by absolute path. Source reference: `<blood-src>`.
 - **GPU prerequisites:** Xcode CLT and clang are present. The `ui` macOS host uses **Metal/AppKit** (`pkg/ui/package.blood`: `mac/*.m`). **MoltenVK and wgpu-native are not needed on macOS**; they are Linux-only. The earlier "missing" finding is withdrawn.
 - **Scaffold decision:**
   - Repo root gets `workspace.blood` with `members: ["core", "app"]`.
@@ -258,3 +258,21 @@ Full write-up: `docs/ecosystem-report.md`.
 - **JuliaMetal at 14px:** readable and on-grid, but fraktur capitals V/W/S are ambiguous (V looks like D). Kept as specified.
 - **Chrome font theme-independent (2026-12-23):** all chrome is OpenMono (Regular/SemiBold) at the same sizes in both themes (13 rows/buttons/chips, 14 path, 12 captions/status); only note content differs per theme. SF Mono is no longer registered or referenced (slots renumbered: Astloch, JuliaMetal, Inter x3, OpenMono x3). OpenMono advance is exactly 600/1000 em (hmtx), so `char_w` 8.1 -> 7.8, snippet advance 7.3 -> 7.2 at 12px; `row_budget(2)` is now 24 (unicode_and_entities.md still fits). Theme button is a fixed 90px (`theme_w`) so the group never moves; test `TH chrome geometry is identical in both themes` compares rects of top bar, path, buttons, sidebar rows, search row, status texts and mention rows (tree and search modes). Headless `welcome.md` renders of both themes show identical chrome apart from wordmark, theme label and palette.
 - Cinnabar editor line fields are OpenMono while its rendered paragraphs are Inter, so the "same grid" property only holds in Bloodmark (as specified).
+
+### D8 addendum — vault lint and the Problems panel (2026-12-23)
+- **Rules (`core/lint.blood`):** `BrokenLink` (wikilink target resolves to no note), `BadFragment` (`[[note#Heading]]` / `[[#Heading]]` where the heading does not exist; compared trimmed and case-insensitively, ATX and setext headings, frontmatter and fenced code ignored, `#^block` ids not checked), `DuplicateTitle` (two notes share a title). Links inside code fences are ignored. Issues carry path, byte offset, line, kind and detail, sorted by path then offset.
+- **Real vault result:** 2 BrokenLink, 1 BadFragment, about 50 ms for a cold full lint of the 307-note vault.
+- **Lazy relint:** an eager relint inside `reindex` re-parsed giant_ledger's headings on every block commit and pushed `commit_edit` to 54.9 ms (bound 45 ms). Now `reindex` only sets `lint_stale = true`, and relints only if the Problems panel is open. `relint_if_stale` runs on Save, open, create, discard and when Problems is opened; `init_state` relints directly. Commit, undo and redo never relint. `LintMemo` still caches headings per unchanged note text.
+- **Consequence:** the status-bar "Problems (N)" shows the last computed N. It may lag unsaved edits until Save or open. Accepted. `commit_edit` returns to about 15 ms.
+- **Attribution:** Rules inspired by raythurman2386/muninn-vault-lint (MIT); independent implementation.
+- **Tests:** `core/lint_tests.blood`, `app/problems_tests.blood` (⌘⇧P, grouping, row click through the guard, count drop after a link-fixing edit and Save, status bar at 760 in both themes).
+
+### D9 — Blood 0.0.20 upgrade (2026-12-23)
+- The user ran `blood update`. `blood check` then refused the 0.0.19 lock pins ("expected refs/tags/v0.0.20"). `blood pkg update` re-pinned 11 built-in packages (md, ui.*, verify, abi, ansi) and needed no source changes.
+- Results on 0.0.20:
+  - `blood check` ok.
+  - `BLOOD_NO_VERDICT_CACHE=1 blood test` 300/300.
+  - `blood build` ok.
+  - `smoke_rig.py --screenshots` 15/15.
+  - `bench_gate.sh` exit 0 against the 0.0.19 baseline (block commit 37 µs, index build 8.5 ms, ledger load 0.91 ms, search 4.7 µs).
+- Not re-checked: whether 0.0.20's `ui` adds multi-line input or inline styled runs (the D6 limits). Those workarounds still stand.

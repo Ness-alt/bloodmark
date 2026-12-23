@@ -1,0 +1,91 @@
+namespace core
+
+priv fn kinds_of(v: Vec<LintIssue>, k: LintKind) -> u64 {
+    let n: u64 = 0u64
+    for i in v { if i.kind == k { n = n + 1u64 } }
+    n
+}
+
+test "lint: broken link reported with offset, line, target" {
+    let ix: Index = build_index([("a.md", "# A\n\nsee [[b]] and [[nope|Nope]]\n"), ("b.md", "# B\n")])
+    let r: Vec<LintIssue> = lint(ix)
+    assert r.len() == 1u64
+    assert r[0u64].kind is .BrokenLink && r[0u64].path == "a.md" && r[0u64].detail == "nope"
+    assert r[0u64].line == 3u64 && r[0u64].offset == 19u64
+}
+
+test "lint: bad fragment, good fragment, case and trim, setext, self-links" {
+    let a: str = "# Alpha\n\nSetext Head\n===\n\n[[b#intro]] [[b#  Missing  ]] [[b#Setext Two]] [[#alpha]] [[#nothing]] [[b#^blockid]]\n"
+    let b: str = "# Bee\n\n## Intro\n\nSetext Two\n---\n"
+    let r: Vec<LintIssue> = lint(build_index([("a.md", a), ("b.md", b)]))
+    assert r.len() == 2u64
+    assert r[0u64].kind is .BadFragment && r[0u64].detail == "b#Missing"
+    assert r[1u64].kind is .BadFragment && r[1u64].detail == "#nothing"
+    assert r[0u64].offset < r[1u64].offset
+}
+
+test "lint: headings inside code fences do not count; links in fences ignored" {
+    let a: str = "# A\n\n[[b#Hidden]] [[b#Shown]]\n\n```\n[[gone]]\n```\n"
+    let b: str = "# B\n\n```\n# Hidden\n```\n\n## Shown\n"
+    let r: Vec<LintIssue> = lint(build_index([("a.md", a), ("b.md", b)]))
+    assert r.len() == 1u64
+    assert r[0u64].detail == "b#Hidden"
+}
+
+test "lint: frontmatter comments are not headings" {
+    let b: str = "---\n# not a heading\n---\n# Real\n"
+    let r: Vec<LintIssue> = lint(build_index([("a.md", "# A\n[[b#not a heading]] [[b#real]]\n"), ("b.md", b)]))
+    assert r.len() == 1u64 && r[0u64].detail == "b#not a heading"
+}
+
+test "lint: duplicate H1 reported on every note, case-insensitive" {
+    let r: Vec<LintIssue> = lint(build_index([("a.md", "# Same Name\n"), ("b.md", "text\n\n# same name  \n"), ("c.md", "# Other\n")]))
+    assert r.len() == 2u64
+    assert r[0u64].path == "a.md" && r[0u64].kind is .DuplicateTitle && r[0u64].line == 1u64
+    assert r[1u64].path == "b.md" && r[1u64].line == 3u64
+}
+
+test "lint: same stem in different folders is ambiguous on every note" {
+    let r: Vec<LintIssue> = lint(build_index([("x/Dup.md", "# One\n"), ("y/dup.md", "# Two\n"), ("z/solo.md", "# Three\n")]))
+    assert r.len() == 2u64
+    assert r[0u64].path == "x/Dup.md" && r[1u64].path == "y/dup.md"
+    assert kinds_of(r.clone(), .DuplicateTitle) == 2u64
+}
+
+test "lint: clean vault is empty; order is path then offset" {
+    assert lint(build_index([("a.md", "# A\n[[b#B]]\n"), ("b.md", "# B\n")])).len() == 0u64
+    let r: Vec<LintIssue> = lint(build_index([("b.md", "# T\n[[q2]] [[q1]]\n"), ("a.md", "# T\n[[q3]]\n")]))
+    assert r.len() == 5u64
+    assert r[0u64].path == "a.md" && r[0u64].kind is .DuplicateTitle && r[1u64].path == "a.md" && r[1u64].kind is .BrokenLink
+    assert r[2u64].path == "b.md" && r[2u64].kind is .DuplicateTitle && r[3u64].detail == "q2" && r[4u64].detail == "q1"
+}
+
+test "lint: memo reuse gives identical results after an edit" {
+    let a: str = "# A\n[[b#B]] [[gone]]\n"
+    let ix1: Index = build_index([("a.md", a), ("b.md", "# B\n")])
+    let (r1, m1) = lint_with(ix1.clone(), LintMemo.new())
+    assert r1.len() == 1u64
+    let ix2: Index = Index.update(ix1, "b.md", "# Renamed\n")
+    let (r2, _m2) = lint_with(ix2.clone(), m1)
+    let full: Vec<LintIssue> = lint(ix2)
+    assert r2.len() == 2u64 && full.len() == 2u64
+    assert r2[0u64].detail == full[0u64].detail && r2[1u64].detail == full[1u64].detail
+    assert full[0u64].kind is .BadFragment
+}
+
+test "lint: perf on the real vault, and its intentional broken link" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        if !vault_present() { return }
+        let ix: Index = index_vault()?
+        let t0: u64 = std.sys.Clock.now()
+        let r: Vec<LintIssue> = lint(ix.clone())
+        let t1: u64 = std.sys.Clock.now()
+        let ms: u64 = (t1 - t0) / 1000000u64
+        std.sys.Stdio.write_out(std.bytes.of_str("LINT notes=${ix.paths.len()} ms=${ms} issues=${r.len()} broken=${kinds_of(r.clone(), .BrokenLink)} frag=${kinds_of(r.clone(), .BadFragment)} dup=${kinds_of(r.clone(), .DuplicateTitle)}\n"))?
+        // Typical: see the LINT line above; bound is generous for a loaded machine.
+        assert ms < 150u64
+        let found: bool = false
+        for i in r { if i.path == "welcome.md" && i.kind is .BrokenLink && i.detail == "grey_quay_ledger" { found = true } }
+        assert found
+    }
+}

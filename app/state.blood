@@ -33,6 +33,7 @@ pub enum Msg {
     HistFwd
     ToggleSide
     SearchToggle
+    ProblemsToggle
     SearchClose
     Search(str)
     OpenHit(str, u64)
@@ -92,6 +93,10 @@ pub struct State {
     has_ix: bool
     mentions: Vec<core.Backlink>
     searching: bool
+    problems: bool
+    lint: Vec<core.LintIssue>
+    lint_memo: core.LintMemo
+    lint_stale: bool
     query: str
     hits: Vec<core.Hit>
     words: u64
@@ -109,7 +114,7 @@ pub fn State.new() -> State {
         act: false, act_ix: 0u64, orig: "", eol: "\n", eols: [], quit: false, lines: [], has_want: false, want: 0u64, foc: 0u64, fin: false,
         load_ns: 0u64, has_load: false, frames: [], fdur_ns: 0u64, now_ns: 0u64,
         hist: [], hix: 0u64, pend_hix: 0u64, pend_hit: false, pend_off: 0u64, foc_req: 0u8, out: [], last_err: "",
-        ix: core.build_index([]), has_ix: false, mentions: [], searching: false, query: "", hits: [], words: 0u64, theme: 0u8, fade: 0u8, fade_req: 0u8,
+        ix: core.build_index([]), has_ix: false, mentions: [], searching: false, problems: false, lint: [], lint_memo: core.LintMemo.new(), lint_stale: false, query: "", hits: [], words: 0u64, theme: 0u8, fade: 0u8, fade_req: 0u8,
     }
 }
 
@@ -429,6 +434,22 @@ pub fn State.reindex(mut s: State) {
     s.ix = core.Index.update(s.ix, s.cur.clone(), tv.to_owned())
     s.refresh_mentions()
     s.run_search()
+    s.lint_stale = true
+    if s.problems { s.relint() }
+}
+
+/// Recompute the vault problems from the index (only notes whose text changed are re-parsed). Lazy: see D8.
+pub fn State.relint(mut s: State) {
+    if !s.has_ix { s.lint = []; return }
+    let (r, m) = core.lint_with(s.ix, s.lint_memo)
+    s.lint = r
+    s.lint_memo = m
+    s.lint_stale = false
+}
+
+/// Relint only when edits since the last run left the problem list stale (D8: lazy relint).
+pub fn State.relint_if_stale(mut s: State) {
+    if s.lint_stale { s.relint() }
 }
 
 /// Search the index for the current query (limit 200). Empty query, no hits.
@@ -453,7 +474,7 @@ pub fn init_state() -> State needs { std.sys.Fs } {
     }
     refresh_files(mut s)
     let r = try core.index_vault()
-    if r.is_ok() { s.ix = r.ok() ?? core.build_index([]); s.has_ix = true }
+    if r.is_ok() { s.ix = r.ok() ?? core.build_index([]); s.has_ix = true; s.relint() }
     s
 }
 
@@ -473,6 +494,7 @@ pub fn do_open(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Cloc
     s.refresh_mentions()
     s.load_ns = std.sys.Clock.now() - t0
     s.has_load = true
+    s.relint_if_stale()
     s.out.push(ready_line(path, s.load_ns, s.note.block_count()))
     true
 }
@@ -545,6 +567,7 @@ pub fn do_create(mut s: State, name: str) -> bool needs { std.sys.Fs } {
     refresh_files(mut s)
     s.rebuild()
     s.reindex()
+    s.relint_if_stale()
     s.hist_push(name.clone())
     true
 }
@@ -556,6 +579,7 @@ pub fn do_save(mut s: State) -> bool needs { std.sys.Fs } {
     let r = try core.vault_save(mut s.note, s.cur)
     if r.is_err() { let e = r.err(); if e is .Some(x) { s.status = "save failed: ${err_text(x)}" }; return false }
     s.status = "saved ${s.cur}"
+    s.relint_if_stale()
     true
 }
 
@@ -609,6 +633,7 @@ priv fn discard_and_run(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
     s.note = dn
     s.rebuild()
     s.reindex()
+    s.relint_if_stale()
 }
 
 /// Messages that never touch the vault (editor, filter, navigation of the window). Callable without `needs`.
@@ -640,6 +665,7 @@ pub fn is_pure(m: Msg) -> bool {
         .ToggleTheme => true
         .ThemeSwap => true
         .SearchToggle => true
+        .ProblemsToggle => true
         .SearchClose => true
         .Search(_) => true
         _ => false
@@ -685,7 +711,10 @@ pub fn update_pure(mut s: State, move msg: Msg) {
         .ToggleTheme => { if s.fade == 0u8 { s.fade = 1u8; s.fade_req = 1u8 } }
         .ThemeSwap => { s.theme = if s.theme == 0u8 { 1u8 } else { 0u8 }; s.fade = 0u8; s.fade_req = 0u8 }
         .SearchToggle => {
-            if s.searching { s.searching = false; s.query = ""; s.hits = []; s.fin = false; s.foc_req = 3u8 } else { s.searching = true; s.side_open = true; s.new_open = false; s.fin = true; s.foc_req = 4u8 }
+            if s.searching { s.searching = false; s.query = ""; s.hits = []; s.fin = false; s.foc_req = 3u8 } else { s.searching = true; s.problems = false; s.side_open = true; s.new_open = false; s.fin = true; s.foc_req = 4u8 }
+        }
+        .ProblemsToggle => {
+            if s.problems { s.problems = false } else { s.problems = true; s.relint_if_stale(); s.searching = false; s.query = ""; s.hits = []; s.side_open = true; s.new_open = false; s.fin = false; s.foc_req = 3u8 }
         }
         .SearchClose => { s.searching = false; s.query = ""; s.hits = []; s.fin = false; s.foc_req = 3u8 }
         .Search(t) => { s.query = t; s.fin = true; s.run_search() }
