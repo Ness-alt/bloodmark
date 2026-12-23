@@ -1,0 +1,74 @@
+namespace app
+
+pub fn same_rl(a: Vec<RLine>, b: Vec<RLine>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0u64..a.len() {
+        let x: RLine = a[i].clone()
+        let y: RLine = b[i].clone()
+        if x.block != y.block || x.kind != y.kind || x.level != y.level || x.quote != y.quote || x.text != y.text { return false }
+        if x.links.len() != y.links.len() { return false }
+        for k in 0u64..x.links.len() {
+            if x.links[k].label != y.links[k].label || x.links[k].path != y.links[k].path { return false }
+        }
+    }
+    true
+}
+
+priv fn seed_note() -> str {
+    "---\ntitle: Mid\ntags: [a, b]\n---\n# Heading One\n\nA paragraph with [[x]] and [[nope|alias]].\nSecond line.\n\n- one\n- two\n\n> quoted text\n\n```blood\nlet a = 1\n```\n\n| h1 | h2 |\n|----|----|\n| a  | b  |\n\n## Sub\n\nTail paragraph.\n\n---\n\nLast block\n"
+}
+
+priv fn snippet(k: u64) -> str {
+    if k == 0u64 { return "" }
+    if k == 1u64 { return " more" }
+    if k == 2u64 { return "\n\nnew para" }
+    if k == 3u64 { return "# T" }
+    if k == 4u64 { return "- item" }
+    if k == 5u64 { return "```" }
+    if k == 6u64 { return "> q" }
+    if k == 7u64 { return "[[x]] tail" }
+    if k == 8u64 { return "---" }
+    "x"
+}
+
+test "incremental re-render equals a full rebuild over random edit/split/merge/undo/redo" {
+    let s = State.new()
+    s.files = ["x.md", "sub/y.md"]
+    s.note = core.Note.new(seed_note())
+    s.has_note = true
+    s.rebuild()
+    let r: u64 = 12345u64
+    for step in 0u64..400u64 {
+        r = (r * 1103515245u64 + 12345u64) % 2147483648u64
+        let op: u64 = (r / 65536u64) % 8u64
+        r = (r * 1103515245u64 + 12345u64) % 2147483648u64
+        let pick: u64 = r / 65536u64
+        if op <= 3u64 {
+            s.activate(pick % s.note.block_count())
+            if s.act {
+                let j: u64 = pick % s.lines.len()
+                let sn: str = snippet((pick / 7u64) % 10u64)
+                s.lines[j].value = if op == 0u64 { sn } else { "${s.lines[j].value}${sn}" }
+            }
+            s.commit_edit()
+        } else if op == 4u64 {
+            update_pure(mut s, .Undo)
+        } else if op == 5u64 {
+            update_pure(mut s, .Redo)
+        } else if op == 6u64 {
+            s.commit_edit()
+            let b: u64 = pick % s.note.block_count()
+            if s.note.activate_block(b) {
+                let _ = s.note.merge_with_prev_block()
+                s.note.deactivate_block()
+                s.rerender()
+            }
+        } else {
+            s.activate(pick % s.note.block_count())
+            update_pure(mut s, .Enter(0u64))
+            s.commit_edit()
+        }
+        assert same_rl(render_note(s.note, s.files.clone()), s.rl)
+        assert s.sig.len() == s.note.block_count()
+    }
+}

@@ -1,0 +1,176 @@
+/// Tests for `duration` and `parse_duration`.
+namespace humanize.tests
+
+priv const MINUTE: i64 = 60
+priv const HOUR: i64 = 3_600
+priv const DAY: i64 = 86_400
+
+priv fn shown(seconds: i64) -> str { humanize.duration(std.time.seconds(seconds)) }
+
+priv fn short(d: std.time.Duration) -> str {
+    humanize.duration_with(d, humanize.DurationOptions { style: .Short })
+}
+
+/// Every unit, in short form.
+priv fn in_full(d: std.time.Duration) -> str {
+    humanize.duration_with(d, humanize.DurationOptions { style: .Short, max_units: 7 })
+}
+
+/// `parse_duration` in nanoseconds, with a failure shown as text so tests can compare it.
+priv fn parsed_duration(s: str) -> str {
+    try {
+        "${humanize.parse_duration(s)?.ns}"
+    } catch {
+        Malformed { at } => "malformed at $at",
+        std.Overflow {} => "overflow",
+    }
+}
+
+test "duration shows the two largest units" {
+    assert shown(1) == "1 second"
+    assert shown(59) == "59 seconds"
+    assert shown(MINUTE) == "1 minute"
+    assert shown(MINUTE + 30) == "1 minute, 30 seconds"
+    assert shown(2 * HOUR + 5 * MINUTE) == "2 hours, 5 minutes"
+    assert shown(2 * HOUR + 5 * MINUTE + 9) == "2 hours, 5 minutes"
+    assert shown(3 * DAY + 4 * HOUR) == "3 days, 4 hours"
+    assert shown(1_500 * DAY) == "1,500 days"
+}
+
+test "duration leaves out units that are zero" {
+    assert shown(HOUR + 9) == "1 hour, 9 seconds"
+    assert shown(DAY + 1) == "1 day, 1 second"
+}
+
+test "duration goes below a second" {
+    assert humanize.duration(std.time.millis(1_250)) == "1 second, 250 milliseconds"
+    assert humanize.duration(std.time.nanos(1_500)) == "1 microsecond, 500 nanoseconds"
+    assert humanize.duration(std.time.nanos(1)) == "1 nanosecond"
+}
+
+test "duration writes nothing as zero seconds" {
+    assert shown(0) == "0 seconds"
+    assert short(std.time.seconds(0)) == "0s"
+}
+
+test "duration puts one minus sign in front" {
+    assert shown(-90) == "-1 minute, 30 seconds"
+    assert short(std.time.seconds(-90)) == "-1m 30s"
+}
+
+test "duration has a short style" {
+    assert short(std.time.seconds(2 * HOUR + 5 * MINUTE)) == "2h 5m"
+    assert short(std.time.seconds(3 * DAY + 4 * HOUR)) == "3d 4h"
+    assert short(std.time.millis(1_250)) == "1s 250ms"
+    assert short(std.time.nanos(1_500)) == "1µs 500ns"
+}
+
+test "duration options limit how many units and how small" {
+    let d = std.time.seconds(DAY + 2 * HOUR + 3 * MINUTE + 4)
+    assert humanize.duration_with(d, humanize.DurationOptions { max_units: 1 }) == "1 day"
+    assert humanize.duration_with(d, humanize.DurationOptions { max_units: 3 }) == "1 day, 2 hours, 3 minutes"
+    assert in_full(d) == "1d 2h 3m 4s"
+    assert humanize.duration_with(d, humanize.DurationOptions { max_units: 7, smallest: .Hour }) == "1 day, 2 hours"
+}
+
+test "duration cuts off what it leaves out instead of rounding up" {
+    assert humanize.duration(std.time.millis(59_900)) == "59 seconds, 900 milliseconds"
+    let almost = std.time.millis(59_999)
+    assert humanize.duration_with(almost, humanize.DurationOptions { max_units: 1 }) == "59 seconds"
+    assert humanize.duration_with(almost, humanize.DurationOptions { smallest: .Second }) == "59 seconds"
+}
+
+test "a duration under the smallest unit is zero of that unit" {
+    let d = std.time.seconds(-30)
+    assert humanize.duration_with(d, humanize.DurationOptions { smallest: .Minute }) == "0 minutes"
+    assert humanize.duration_with(d, humanize.DurationOptions { smallest: .Hour, style: .Short }) == "0h"
+    let tiny = std.time.nanos(900)
+    assert humanize.duration_with(tiny, humanize.DurationOptions { smallest: .Millisecond }) == "0 milliseconds"
+}
+
+test "duration covers the whole range" {
+    assert in_full(std.time.Duration { ns: std.i64.MAX }) == "106,751d 23h 47m 16s 854ms 775µs 807ns"
+    assert in_full(std.time.Duration { ns: std.i64.MIN }) == "-106,751d 23h 47m 16s 854ms 775µs 808ns"
+}
+
+test "parse_duration reads the short style" {
+    assert parsed_duration("90s") == "90000000000"
+    assert parsed_duration("1h30m") == "5400000000000"
+    assert parsed_duration("2h 5m") == "7500000000000"
+    assert parsed_duration("1d") == "86400000000000"
+    assert parsed_duration("1w") == "604800000000000"
+    assert parsed_duration("250ms") == "250000000"
+    assert parsed_duration("5us") == "5000"
+    assert parsed_duration("5µs") == "5000"
+    assert parsed_duration("5μs") == "5000"
+    assert parsed_duration("7ns") == "7"
+    assert parsed_duration("0s") == "0"
+}
+
+test "parse_duration reads words" {
+    assert parsed_duration("1 minute") == "60000000000"
+    assert parsed_duration("2 hours, 5 minutes") == "7500000000000"
+    assert parsed_duration("2 Hours 5 MINS") == "7500000000000"
+    assert parsed_duration("1 hr 1 min 1 sec") == "3661000000000"
+    assert parsed_duration("3 weeks") == "1814400000000000"
+    assert parsed_duration("1 millisecond, 2 microseconds, 3 nanoseconds") == "1002003"
+}
+
+test "parse_duration accepts the longest unit names and rejects longer ones" {
+    assert parsed_duration("1MILLISECONDS 1MICROSECONDS") == "1001000"
+    assert parsed_duration("1microsecondss") == "malformed at 1"
+}
+
+test "parse_duration reads decimals and signs" {
+    assert parsed_duration("0.5ns 0.5ns") == "0"
+    assert parsed_duration("1.5h") == "5400000000000"
+    assert parsed_duration("0.25 days") == "21600000000000"
+    assert parsed_duration("1.9ns") == "1"
+    assert parsed_duration("-1h 30m") == "-5400000000000"
+    assert parsed_duration("+10s") == "10000000000"
+    assert parsed_duration("1,500 days") == "129600000000000000"
+    assert parsed_duration("  5m ") == "300000000000"
+}
+
+test "parse_duration points at the first wrong byte" {
+    assert parsed_duration("") == "malformed at 0"
+    assert parsed_duration("-") == "malformed at 1"
+    assert parsed_duration("5") == "malformed at 1"
+    assert parsed_duration("h") == "malformed at 0"
+    assert parsed_duration("5 parsecs") == "malformed at 2"
+    assert parsed_duration("5m x") == "malformed at 3"
+    assert parsed_duration("5m,") == "malformed at 3"
+    assert parsed_duration("5m,, 3s") == "malformed at 3"
+    assert parsed_duration("5m -3s") == "malformed at 3"
+    assert parsed_duration("1h 30") == "malformed at 5"
+    assert parsed_duration("5 µm") == "malformed at 2"
+}
+
+test "parse_duration reports durations that do not fit" {
+    assert parsed_duration("106752 days") == "overflow"
+    assert parsed_duration("300 years") == "malformed at 4"
+    assert parsed_duration("9223372036854775807ns") == "9223372036854775807"
+    assert parsed_duration("9223372036854775808ns") == "overflow"
+    assert parsed_duration("-9223372036854775808ns") == "-9223372036854775808"
+    assert parsed_duration("-9223372036854775809ns") == "overflow"
+    assert parsed_duration("18446744073709551615ns 1ns") == "overflow"
+}
+
+test "clock reads like a media player" {
+    assert humanize.clock(std.time.seconds(0)) == "0:00"
+    assert humanize.clock(std.time.seconds(7)) == "0:07"
+    assert humanize.clock(std.time.seconds(95)) == "1:35"
+    assert humanize.clock(std.time.seconds(600)) == "10:00"
+    assert humanize.clock(std.time.seconds(7_509)) == "2:05:09"
+    assert humanize.clock(std.time.seconds(26 * HOUR)) == "26:00:00"
+    assert humanize.clock(std.time.seconds(-95)) == "-1:35"
+}
+
+test "clock drops part of a second" {
+    assert humanize.clock(std.time.millis(1_999)) == "0:01"
+    assert humanize.clock(std.time.millis(-400)) == "0:00"
+}
+
+test "clock covers the whole range" {
+    assert humanize.clock(std.time.Duration { ns: std.i64.MIN }) == "-2562047:47:16"
+}

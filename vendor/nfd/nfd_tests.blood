@@ -1,0 +1,122 @@
+namespace nfd
+
+test "accents, Hangul and singletons come apart" {
+    assert normalize("perché ÀÈ") == "perche\u{301} A\u{300}E\u{300}"
+    assert normalize("한") == "\u{1112}\u{1161}\u{11AB}"
+    assert normalize("\u{212B}") == "A\u{30A}"
+    assert normalize("\u{1F82}") == "\u{3B1}\u{313}\u{300}\u{345}"
+    assert normalize("") == ""
+}
+
+test "marks are sorted by class, equal classes keep their order" {
+    assert normalize("a\u{301}\u{323}") == "a\u{323}\u{301}"
+    assert normalize("a\u{301}\u{300}") == "a\u{301}\u{300}"
+    assert combining_class(0x301) == 230 && combining_class(0x323) == 220 && combining_class('a') == 0
+}
+
+test "a long run of marks is still sorted, and quickly" {
+    let marks = 100_000u64
+    let text = "a${"\u{301}\u{323}".repeat(marks)}b"
+    assert normalize(text) == "a${"\u{323}".repeat(marks)}${"\u{301}".repeat(marks)}b"
+}
+
+test "fold drops case and marks, in either spelling" {
+    assert fold("PERCHÉ") == "perche" && fold("PERCHE\u{301}") == "perche"
+    assert fold("Ångström, Straße 7!") == "angstrom, straße 7!"
+    assert fold("ΟΔΌΣ") == fold("οδός") && fold("οδός") == "οδοσ"
+    assert fold("İI") == "ii" && fold("Йй") == "ии"
+    assert fold("") == "" && fold("\u{301}") == ""
+}
+
+test "words are runs of letters and numbers" {
+    assert words("L'Été, 2024!") == ["l", "ete", "2024"]
+    assert words("  Città-Alta_x²") == ["citta", "alta", "x²"]
+    assert words("e\u{301}te\u{301}") == ["ete"] && words("漢字 かな") == ["漢字", "かな"]
+    assert words("") == [] && words(" -- ") == []
+}
+
+test "marks" {
+    assert is_mark(0x301) && is_mark(0x20DD) && is_mark(0x903) && is_mark(0xE0100)
+    assert !is_mark('a') && !is_mark(0x2FF) && !is_mark(0x6F22) && !is_mark(0x10FFFF)
+}
+
+test "find gives the place in the original text" {
+    let t = "Perché PERCHE\u{301} perchè, straße ΟΔΟΣ"
+    let m = find_all(t, "perche")
+    assert [t[x.start..x.end].clone() for x in m] == ["Perché", "PERCHE\u{301}", "perchè"]
+    assert find(t, "οδός") == .Some(Match { start: t.len() - 8, end: t.len() })
+    assert find(t, "strase") is .None && find_all(t, "perche", 2).len() == 2 && find_all(t, "perche", 0).len() == 0
+}
+
+test "find with nothing to look for finds nothing" {
+    assert find("abc", "") is .None && find("e\u{301}", "\u{301}") is .None && find("", "a") is .None && find("\u{301}", "a") is .None
+}
+
+test "matches do not overlap, and marks go with the letter before them" {
+    assert find_all("aaaa", "aa") == [Match { start: 0, end: 2 }, Match { start: 2, end: 4 }]
+    assert find("\u{301}xe\u{301}\u{323}y", "e") == .Some(Match { start: 3, end: 8 })
+}
+
+test "a character found in part counts whole" {
+    assert find("가한", "하") == .Some(Match { start: 3, end: 6 })
+    assert find_all("한한", "\u{1161}") == [Match { start: 0, end: 3 }, Match { start: 3, end: 6 }]
+}
+
+test "marks that take space can be kept" {
+    // "ki" in Devanagari, a letter and a vowel sign, is not "ka".
+    assert fold("\u{915}\u{93F}") == "\u{915}" && fold("\u{915}\u{93F}", .Nonspacing) == "\u{915}\u{93F}"
+    assert find("\u{915}\u{93E}", "\u{915}\u{93F}") is .Some(_) && find("\u{915}\u{93E}", "\u{915}\u{93F}", .Nonspacing) is .None
+    assert fold("a\u{20DD}é", .Nonspacing) == "a\u{20DD}e"
+}
+
+/// The slow way: every folded scalar with the character it came from, compared at every place.
+priv fn slowly(text: str, what: str, drop: Marks) -> Vec<Match> {
+    let want: Vec<u32> = [c for c: u32 in fold(what, drop).chars()]
+    let hay: Vec<u32> = []
+    let from: Vec<u64> = []
+    let bounds: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        for c: u32 in fold(text[at..at + d.len].clone(), drop).chars() { hay.push(c); from.push(at) }
+        bounds.push(at)
+        at += d.len
+    }
+    let out: Vec<Match> = []
+    let i: u64 = 0
+    while want.len() > 0 && i + want.len() <= hay.len() {
+        let same = true
+        for k in 0..want.len() { if hay[i + k] != want[k] { same = false } }
+        if !same { i += 1; continue }
+        let last = from[i + want.len() - 1]
+        let start = from[i]
+        i += want.len()
+        while i < hay.len() && from[i] == last { i += 1 }
+        out.push(Match { start, end: if i < hay.len() { last_mark(text, last, from[i]) } else { text.len() } })
+    }
+    out
+}
+
+/// Characters between a match and the next one that leaves something are all marks.
+priv fn last_mark(text: str, last: u64, next: u64) -> u64 { assert last < next && next <= text.len(); next }
+
+test "find agrees with the slow way on random text" {
+    let bits = ["a", "A", "e", "é", "É", "e\u{301}", "\u{301}", "\u{323}", "ß", "İ", "ς", "Σ", "한", "하", "\u{11AB}", "\u{915}", "\u{93F}", "\u{20DD}", "🙂", " ", "\n", "ﬁ", "\u{344}", "b"]
+    let r = std.rand.seeded(7)
+    for round in 0..6000 {
+        let text: str = ""
+        for _ in 0..r.below(14) { text.push(bits[r.below(bits.len())]) }
+        let what: str = ""
+        for _ in 0..1 + r.below(3) { what.push(bits[r.below(bits.len())]) }
+        let drop = if round % 2 == 0 { Marks.All } else { Marks.Nonspacing }
+        let found = find_all(text, what, std.u64.MAX, drop)
+        assert found == slowly(text, what, drop)
+        assert (found.len() > 0) == (fold(what, drop) != "" && fold(text, drop).contains(fold(what, drop)))
+        for m in found { assert text.is_char_boundary(m.start) && text.is_char_boundary(m.end) && m.start < m.end }
+    }
+}
+
+test "a long text is walked once, however many matches it has" {
+    let long = "Però è così. ".repeat(70_000)
+    assert long.len() > 1_000_000 && find_all(long, "e").len() == 140_000 && find(long, "zebra") is .None
+}

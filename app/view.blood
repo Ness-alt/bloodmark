@@ -1,0 +1,563 @@
+namespace app
+
+pub struct Sty {
+    root: ui.StyleId, top: ui.StyleId, side: ui.StyleId, main: ui.StyleId, title: ui.StyleId, brand: ui.StyleId, muted: ui.StyleId, dirty: ui.StyleId
+    h1: ui.StyleId, h2: ui.StyleId, h3: ui.StyleId, h4: ui.StyleId, body: ui.StyleId, mono: ui.StyleId
+    code: ui.StyleId, bar: ui.StyleId, quote: ui.StyleId, link: ui.StyleId, missing: ui.StyleId
+    file: ui.StyleId, file_on: ui.StyleId, btn: ui.StyleId, warn: ui.StyleId, err: ui.StyleId, rule: ui.StyleId
+    search: ui.StyleId, list: ui.StyleId, file_txt: ui.StyleId, file_on_txt: ui.StyleId
+    front: ui.StyleId, fmono: ui.StyleId, edit: ui.StyleId, cap: ui.StyleId, thead: ui.StyleId, thc: ui.StyleId, crim: ui.StyleId, marker: ui.StyleId, sbar: ui.StyleId, sline: ui.StyleId, stxt: ui.StyleId, cbtn: ui.StyleId
+    fld: ui.StyleId, pathm: ui.StyleId, tcell: ui.StyleId
+    name: str, other: str, uif: ui.Font, edf: ui.Font
+    ink: ui.Color
+}
+
+/// Every style for one theme. `dim` is the crossfade's faded-out phase: main and sidebar opacity 0 (see Msg.ThemeSwap).
+/// Chrome surfaces carry a short spring transition so their bg (and the opacity) ease between palettes.
+pub fn make_styles(mut v: ui.View<Msg>, th: Theme, dim: bool) -> Sty {
+    let p = th.pal.clone()
+    let side = p.side.c()
+    let canvas = p.canvas.c()
+    let surf = p.surf.c()
+    let raised = p.raised.c()
+    let sel = p.sel.c()
+    let hover = p.hover.c()
+    let hair = p.hair.c()
+    let edge = p.edge.c()
+    let muted = p.muted.c()
+    let fg = p.body.c()
+    let crimson = p.crimson.c()
+    let verm = p.h1.c()
+    let amber = p.h2.c()
+    let amber4 = p.h4.c()
+    let red = p.warn.c()
+    let miss_edge = p.missing_edge.c()
+    let tr = ui.Transition.Curve(ui.motion.Spring { duration: 0.12, bounce: 0.0 })
+    let alpha: f32 = if dim { 0.0 } else { 1.0 }
+    let uif = ui.Font.sized(th.ui_sz, th.ui)
+    let uisf = ui.Font.sized(th.ui_sz, th.ui_semi)
+    let monf = ui.Font.sized(th.mono_sz, th.mono)
+    let btn = ui.Style { bg: .Some(surf), hover_bg: .Some(raised), color: .Some(fg), radius: 6.0, border_w: 1.0, border: .Some(edge), pad: ui.Insets.xy(10.0, 5.0), font: uif }
+    Sty {
+        name: th.name.clone()
+        other: if th.id == 0u8 { "Cinnabar" } else { "Bloodmark" }
+        uif: uif
+        edf: monf
+        root: v.style(ui.Style { bg: .Some(canvas), transition: tr })
+        top: v.style(ui.Style { bg: .Some(side), transition: tr })
+        side: v.style(ui.Style { bg: .Some(side), opacity: alpha, transition: tr })
+        main: v.style(ui.Style { bg: .Some(canvas), opacity: alpha, transition: tr })
+        title: v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(th.path_sz, th.path_semi) })
+        pathm: v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(th.path_sz - 1.0, th.path) })
+        brand: v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(23.0, th.brand) })
+        muted: v.style(ui.Style { color: .Some(muted), font: uif })
+        dirty: v.style(ui.Style { color: .Some(crimson), font: ui.Font.sized(th.path_sz, th.path_semi) })
+        h1: v.style(ui.Style { color: .Some(verm), font: ui.Font.sized(th.h1_sz, th.h1_f) })
+        h2: v.style(ui.Style { color: .Some(amber), font: ui.Font.sized(th.h2_sz, th.h2_f) })
+        h3: v.style(ui.Style { color: .Some(amber), font: ui.Font.sized(th.h3_sz, th.h3_f) })
+        h4: v.style(ui.Style { color: .Some(amber4), font: ui.Font.sized(th.h4_sz, th.h4_f) })
+        body: v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(th.body_sz, th.body) })
+        mono: v.style(ui.Style { color: .Some(fg), font: monf })
+        tcell: v.style(ui.Style { color: .Some(fg), font: monf })
+        code: v.style(ui.Style { bg: .Some(surf), radius: 6.0, border_w: 1.0, border: .Some(edge), pad: ui.Insets.all(10.0) })
+        bar: v.style(ui.Style { bg: .Some(p.faint.c()) })
+        quote: v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(th.body_sz, th.body) })
+        link: v.style(ui.Style { color: .Some(fg), bg: .Some(surf), hover_bg: .Some(raised), radius: 10.0, border_w: 1.0, border: .Some(edge), pad: ui.Insets.all(4.0), font: uisf })
+        missing: v.style(ui.Style { color: .Some(red), bg: .Some(surf), radius: 10.0, border_w: 1.0, border: .Some(miss_edge), pad: ui.Insets.all(4.0), font: uif })
+        file: v.style(ui.Style { color: .Some(fg), hover_bg: .Some(hover), radius: 0.0, pad: ui.Insets.xy(6.0, 5.0), font: uif })
+        file_on: v.style(ui.Style { bg: .Some(sel), color: .Some(fg), hover_bg: .Some(sel), radius: 0.0, pad: ui.Insets.xy(6.0, 5.0), font: uisf })
+        file_txt: v.style(ui.Style { color: .Some(fg), font: uif })
+        file_on_txt: v.style(ui.Style { color: .Some(fg), font: uisf })
+        btn: v.style(btn)
+        warn: v.style(ui.Style { bg: .Some(surf), border_w: 1.0, border: .Some(amber), radius: 8.0, pad: ui.Insets.all(10.0) })
+        err: v.style(ui.Style { color: .Some(red), font: uif })
+        rule: v.style(ui.Style { bg: .Some(hair), transition: tr })
+        search: v.style(ui.Style { bg: .Some(surf), radius: 8.0, border_w: 1.0, border: .Some(hair), pad: ui.Insets.xy(8.0, 0.0) })
+        list: v.style(ui.Style { bg: .Some(surf), radius: 10.0, border_w: 1.0, border: .Some(hair), pad: ui.Insets.all(4.0), clip_children: true })
+        front: v.style(ui.Style { bg: .Some(surf), radius: 6.0, border_w: 1.0, border: .Some(edge), pad: ui.Insets.xy(10.0, 8.0) })
+        fmono: v.style(ui.Style { color: .Some(muted), font: monf })
+        edit: v.style(ui.Style { bg: .Some(surf), radius: 6.0, border_w: 1.0, border: .Some(edge), pad: ui.Insets.all(8.0) })
+        cap: v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(th.cap_sz, th.ui) })
+        thead: v.style(ui.Style { bg: .Some(raised) })
+        thc: v.style(ui.Style { color: .Some(fg), font: ui.Font.sized(th.mono_sz, th.mono_semi) })
+        crim: v.style(ui.Style { bg: .Some(crimson) })
+        sbar: v.style(ui.Style { bg: .Some(side), pad: ui.Insets.xy(16.0, 0.0), transition: tr })
+        sline: v.style(ui.Style { bg: .Some(p.sline.c()), transition: tr })
+        stxt: v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(th.cap_sz, th.ui) })
+        cbtn: v.style(ui.Style { bg: .Some(surf), hover_bg: .Some(raised), color: .Some(fg), radius: 5.0, border_w: 1.0, border: .Some(edge), pad: ui.Insets.xy(8.0, 2.0), font: uif })
+        marker: v.style(ui.Style { color: .Some(muted), font: ui.Font.sized(th.body_sz, th.body) })
+        fld: v.style(ui.Style { bg: .Some(surf), color: .Some(fg), pad: ui.Insets.xy(2.0, 4.0), font: uif })
+        ink: muted
+    }
+}
+
+priv fn heading_style(st: Sty, level: u8) -> ui.StyleId {
+    if level <= 1u8 { st.h1 } else if level == 2u8 { st.h2 } else if level == 3u8 { st.h3 } else { st.h4 }
+}
+
+priv fn draw_links(mut v: ui.View<Msg>, ln: RLine, i: u64, st: Sty) {
+    if ln.links.len() == 0u64 { return }
+    v.row("k${i}", ui.Box { gap: 6.0 }) { mut v =>
+        for j in 0u64..ln.links.len() {
+            let lk: RLink = ln.links[j]
+            if lk.path.len() > 0u64 {
+                v.button_box("lk${j}", "\u{2197} ${lk.label}", .Hug, .Hug, st.link, Msg.Open(lk.path.clone()))
+            } else {
+                v.button_box("lk${j}", "${lk.label} (missing)", .Hug, .Hug, st.missing, Msg.Missing(lk.target.clone()))
+            }
+        }
+    }
+}
+
+pub fn draw_line(mut v: ui.View<Msg>, ln: RLine, i: u64, st: Sty) {
+    let key: str = "l${i}"
+    match ln.kind {
+        .Heading => { v.text(key, ln.text.clone(), heading_style(st, ln.level)); v.on_click(Msg.Activate(ln.block)) }
+        .Code => {
+            v.col(key, ui.Box { style: st.code }) { mut v => v.text("t", ln.text.clone(), st.mono); v.on_click(Msg.Activate(ln.block)) }
+        }
+        .Raw => { v.text(key, ln.text.clone(), st.mono); v.on_click(Msg.Activate(ln.block)) }
+        .Front => { v.text(key, ln.text.clone(), st.fmono); v.on_click(Msg.Activate(ln.block)) }
+        .Table => {
+            let cells: Vec<str> = table_cells(ln.text.clone())
+            let head: bool = ln.level == 1u8
+            v.row(key, ui.Box { style: if head { st.thead } else { ui.StyleId.none() } }) { mut v =>
+                for k in 0u64..cells.len() {
+                    v.col("c${k}", ui.Box { w: .Fill, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
+                        v.text("t", cells[k].clone(), if head { st.thc } else { st.tcell })
+                        v.on_click(Msg.Activate(ln.block))
+                    }
+                }
+            }
+        }
+        .Rule => { v.rect(key, ui.Box { h: .Fixed(1.0), style: st.rule }) }
+        .Quote => {
+            v.row(key, ui.Box { gap: 10.0 }) { mut v =>
+                v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: st.bar })
+                v.text("t", ln.text.clone(), st.quote)
+                v.on_click(Msg.Activate(ln.block))
+            }
+            draw_links(mut v, ln, i, st)
+        }
+        .Bullet => {
+            v.row(key, ui.Box { gap: 8.0 }) { mut v =>
+                v.text("dot", "\u{2022}", st.marker)
+                v.text("t", ln.text.clone(), st.body)
+                v.on_click(Msg.Activate(ln.block))
+            }
+            draw_links(mut v, ln, i, st)
+        }
+        .Para => {
+            v.text(key, ln.text.clone(), st.body)
+            v.on_click(Msg.Activate(ln.block))
+            draw_links(mut v, ln, i, st)
+        }
+    }
+}
+
+pub fn filter_id() -> ui.Id { ui.key("root").child("body").child("side").child("searchrow").child("filter") }
+pub fn search_id() -> ui.Id { ui.key("root").child("body").child("side").child("searchrow").child("query") }
+pub fn newname_id() -> ui.Id { ui.key("root").child("body").child("side").child("newbox").child("newname") }
+
+pub fn line_id(j: u64) -> ui.Id { ui.key("root").child("body").child("main").child("doc").child("editorw").child("editor").child("e${j}") }
+
+pub fn kind_name(k: core.BlockKind) -> str {
+    match k {
+        .Heading => "Heading"
+        .Paragraph => "Paragraph"
+        .List => "List"
+        .Quote => "Quote"
+        .Code => "Code"
+        .Rule => "Rule"
+        .Other => "Raw"
+        .Frontmatter => "Frontmatter"
+    }
+}
+
+/// Accessible name of editor line `j`, e.g. `Line 3 of 7, Heading block`.
+pub fn line_label(s: State, j: u64) -> str {
+    let kind: str = if s.note.span(s.act_ix) is .Some(sp) { kind_name(sp.kind) } else { "Text" }
+    "Line ${j + 1u64} of ${s.lines.len()}, ${kind} block"
+}
+
+/// The mounted block: one single-line field per source line. `on_key` bindings are focus-owned.
+priv fn draw_editor(mut v: ui.View<Msg>, s: State, st: Sty) {
+    let spec = ui.FieldSpec { font: .Some(st.edf) }
+    let none = ui.Mods {}
+    v.row("editorw", ui.Box { style: st.edit }) { mut v =>
+        v.rect("acc", ui.Box { w: .Fixed(2.0), h: .Fill, style: st.crim })
+        v.col("editor", ui.Box { gap: 4.0, pad: ui.Insets { left: 8.0 } }) { mut v =>
+            for j in 0u64..s.lines.len() {
+                // ui draws a field's label as placeholder text while the field is empty, so an empty line gets
+                // its name as the a11y value instead (a11y-only) and a blank label.
+                let name: str = line_label(s, j)
+                let empty: bool = s.lines[j].value.len() == 0u64
+                v.text_field("e${j}", if empty { "" } else { name.clone() }, s.lines[j], spec, { move c => Msg.Line(j, c) })
+                if empty { v.describe(0u8, name.clone()) }
+                v.on_key(.Enter, none, Msg.Enter(j))
+                v.on_key(.Up, none, Msg.LineUp(j))
+                v.on_key(.Down, none, Msg.LineDown(j))
+                v.on_key(.Enter, ui.Mods { shift: true }, Msg.Enter(j))
+                v.on_key(.Escape, none, Msg.EscEdit)
+                for ch in [122u32, 90u32] {
+                    v.on_key(.Char { ch }, ui.Mods { cmd: true }, Msg.Undo)
+                    v.on_key(.Char { ch }, ui.Mods { cmd: true, shift: true }, Msg.Redo)
+                    v.on_key(.Char { ch }, ui.Mods { ctrl: true }, Msg.Undo)
+                    v.on_key(.Char { ch }, ui.Mods { ctrl: true, shift: true }, Msg.Redo)
+                }
+                let sel = s.lines[j].selection
+                if j > 0u64 && sel.anchor == 0u64 && sel.caret == 0u64 { v.on_key(.Backspace, none, Msg.Back(j)) }
+            }
+            v.row("ebar", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.button_styled("split", "Split line", st.btn, Msg.SplitFocus)
+                v.text("cap", "Esc done \u{b7} Cmd+Z undo \u{b7} Cmd+S save", st.cap)
+            }
+        }
+    }
+}
+
+/// OpenMono advance at 13px: 600/1000 em (hmtx of Regular, SemiBold and Bold) = 7.8px; 7.2 at 12px, 8.4 at 14px.
+pub fn char_w() -> f32 { 7.8 }
+pub fn indent_w() -> f32 { 13.0 }
+pub fn side_w() -> f32 { 260.0 }
+
+/// Characters that fit in a sidebar row: sidebar width - 2x10 panel pad - 2x(4+1) list pad/border - 2x6 row pad
+/// - 2 accent bar - indent - (folder) disclosure glyph, over 7.8 px per char (13px semibold mono).
+@budget(max_heap_allocs: 0)
+pub fn row_budget(depth: u64, folder: bool) -> u64 {
+    let room: f32 = side_w() - 20.0 - 10.0 - 12.0 - 2.0 - indent_w() * depth.to_f32() - if folder { 2.0 * char_w() } else { 0.0 }
+    if room < 5.0 * char_w() { 5u64 } else { (room / char_w()).to_u64() }
+}
+
+/// Row content: fixed-width indent spacer, decorative disclosure glyph (folders), then the name.
+priv fn sidebar_name(mut v: ui.View<Msg>, st: Sty, depth: u64, glyph: str, name: str, txt: ui.StyleId) {
+    if depth > 0u64 { v.rect("ind", ui.Box { w: .Fixed(indent_w() * depth.to_f32()), h: .Fixed(1.0) }) }
+    if glyph.len() > 0u64 {
+        v.text("tri", glyph, txt)
+        v.decorative()
+    }
+    v.text("name", name, txt)
+}
+
+priv fn draw_mag(mut v: ui.View<Msg>, st: Sty) {
+    let pen = ui.canvas.StrokeStyle { width: 1.5, ink: st.ink, caps: ui.CAP_ROUND }
+    v.canvas("mag", ui.Size { w: 14.0, h: 14.0 }, { mut c, _t =>
+        ui.canvas.Ctx.arc(mut c, ui.canvas.Pt.new(6.0, 6.0), 4.5, 0.0, 6.2831, pen)
+        ui.canvas.Ctx.line(mut c, ui.canvas.Pt.new(9.4, 9.4), ui.canvas.Pt.new(12.5, 12.5), pen)
+    })
+}
+
+/// Search mode: the same search row (field "query", name "Search vault"), then hits grouped by note.
+priv fn draw_search(mut v: ui.View<Msg>, s: State, st: Sty) {
+    v.row("searchrow", ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st.search }) { mut v =>
+        draw_mag(mut v, st)
+        v.describe(0u8, "Search")
+        let empty: bool = s.query.len() == 0u64
+        v.field("query", if empty { "" } else { "Search vault" }, s.query.clone(), ui.FieldSpec { h: .Fixed(28.0), font: .Some(st.uif), style: st.fld }, { move t => Msg.Search(t) })
+        if empty { v.describe(0u8, "Search vault") }
+        v.on_key(.Escape, ui.Mods {}, Msg.SearchClose)
+    }
+    v.scroll("hits", ui.Box { h: .Fill, style: st.list }) { mut v =>
+        if s.query.len() > 0u64 && s.hits.len() == 0u64 { v.text("none", "No matches", st.muted) }
+        let last: str = ""
+        for i in 0u64..s.hits.len() {
+            let h: core.Hit = s.hits[i].clone()
+            let name: str = core.path_stem(core.path_base(h.path.clone()))
+            if h.path != last {
+                last = h.path.clone()
+                v.text("g${i}", ellipsize(name.clone(), row_budget(0u64, false)), st.file_on_txt)
+            }
+            let num: str = "L${h.line}  "
+            v.row("h${i}", ui.Box { h: .Hug, gap: 0.0, align: .Center, style: st.file }) { mut v =>
+                v.on_click(Msg.OpenHit(h.path.clone(), h.offset))
+                v.describe(0u8, "${name}, line ${h.line}: ${h.snippet}")
+                v.text("n", num.clone(), st.muted)
+                let room: u64 = row_budget(0u64, false)
+                v.text("sn", clip_end(h.snippet.clone(), if room > num.len() + 4u64 { room - num.len() } else { 4u64 }), st.file_txt)
+            }
+        }
+    }
+}
+
+priv fn draw_sidebar(mut v: ui.View<Msg>, s: State, st: Sty) {
+    v.col("side", ui.Box { w: .Fixed(260.0), h: .Fill, gap: 8.0, pad: ui.Insets.all(10.0), style: st.side }) { mut v =>
+        if s.searching { draw_search(mut v, s, st) } else {
+        if s.new_open {
+            v.col("newbox", ui.Box { gap: 6.0 }) { mut v =>
+                v.field("newname", "folder/name.md", s.new_name.clone(), ui.FieldSpec { font: .Some(st.uif) }, { move t => Msg.NewName(t) })
+                v.button_styled("create", "Create", st.btn, Msg.NewCreate)
+                if s.new_err.len() > 0u64 { v.text("newerr", s.new_err.clone(), st.err) }
+            }
+        }
+        // ui draws an empty field's label as placeholder text, so the field gets a blank label and the a11y name "Filter notes"
+        // comes from describe. The magnifier is a canvas (circle + handle); clicking it focuses the field.
+        v.row("searchrow", ui.Box { h: .Fixed(30.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st.search }) { mut v =>
+            draw_mag(mut v, st)
+            v.on_click(Msg.FocusFilter)
+            v.describe(0u8, "Search")
+            // describe on a non-empty field would replace the field's value mark (its length seeds the caret), so it is empty-only.
+            let empty: bool = s.filter.len() == 0u64
+            v.field("filter", if empty { "" } else { "Filter notes" }, s.filter.clone(), ui.FieldSpec { h: .Fixed(28.0), font: .Some(st.uif), style: st.fld }, { move t => Msg.Filter(t) })
+            if empty { v.describe(0u8, "Filter notes") }
+            v.on_key(.Escape, ui.Mods {}, Msg.BlurFilter)
+        }
+        v.scroll("files", ui.Box { h: .Fill, style: st.list }) { mut v =>
+            let rows: Vec<TRow> = tree_rows(s)
+            for i in 0u64..rows.len() {
+                let r: TRow = rows[i].clone()
+                let label: str = ellipsize(r.label.clone(), row_budget(r.depth, r.folder))
+                // The row itself is the control; ui's derived naming does not fire for it, so the name (without glyph or
+                // indent) is set explicitly as the a11y value via describe. Indent is a spacer rect, the disclosure triangle is decorative text.
+                if r.folder {
+                    v.row("f${i}", ui.Box { h: .Hug, align: .Center, style: st.file }) { mut v =>
+                        v.on_click(Msg.Toggle(r.path.clone()))
+                        v.describe(if r.open { ui.EXPANDED } else { 0u8 }, r.label.clone())
+                        sidebar_name(mut v, st, r.depth, if r.open { "\u{25BE} " } else { "\u{25B8} " }, label, st.file_txt)
+                    }
+                } else {
+                    let on: bool = s.has_note && r.path == s.cur
+                    if on {
+                        v.row("f${i}", ui.Box {}) { mut v =>
+                            v.rect("acc", ui.Box { w: .Fixed(2.0), h: .Fill, style: st.crim })
+                            v.row("b", ui.Box { h: .Hug, align: .Center, style: st.file_on }) { mut v =>
+                                v.on_click(Msg.Open(r.path.clone()))
+                                v.describe(ui.SELECTED, r.label.clone())
+                                sidebar_name(mut v, st, r.depth, "", label, st.file_on_txt)
+                            }
+                        }
+                    } else {
+                        v.row("f${i}", ui.Box { h: .Hug, align: .Center, style: st.file }) { mut v =>
+                            v.on_click(Msg.Open(r.path.clone()))
+                            v.describe(0u8, r.label.clone())
+                            sidebar_name(mut v, st, r.depth, "", label, st.file_txt)
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}
+
+/// `rock_world/minerals/a.md` -> `rock_world / minerals / ` (empty for a root-level note).
+pub fn path_prefix(p: str) -> str {
+    let segs: Vec<str> = []
+    for seg in p.split("/") { segs.push(seg.clone()) }
+    let out: str = ""
+    for i in 0u64..segs.len() - 1u64 { out.push("${segs[i]} / ") }
+    out
+}
+
+pub fn path_file(p: str) -> str {
+    let segs: Vec<str> = []
+    for seg in p.split("/") { segs.push(seg.clone()) }
+    segs[segs.len() - 1u64].clone()
+}
+
+pub fn top_h() -> f32 { 38.0 }
+
+/// ui has no text overflow/ellipsis (checked slab/ and style.blood), so names are cut app-side by byte length
+/// (OpenMono advance is exactly 0.6em, 7.8px at 13px). Middle ellipsis; the head keeps the stem, the tail keeps the extension.
+pub fn ellipsize(s: str, max: u64) -> str {
+    if s.len() <= max || max < 5u64 { return s.clone() }
+    let tail: u64 = max / 3u64
+    let head: u64 = max - 1u64 - tail
+    let h: u64 = s.floor_char_boundary(head)
+    let t: u64 = s.len() - tail
+    while !s.is_char_boundary(t) { t = t + 1u64 }
+    let a: view str = s[0u64..h]
+    let b: view str = s[t..s.len()]
+    "${a}\u{2026}${b}"
+}
+
+/// x where the note title and the body text start: brand block (260 or 190) + title pad, equal to the main pane's left pad.
+pub fn body_x(side_open: bool) -> f32 { if side_open { 293.0 } else { 224.0 } }
+pub fn brand_w(side_open: bool) -> f32 { if side_open { 260.0 } else { 190.0 } }
+/// Width of the right button group plus its 16px margin (6 buttons, 7.8px/char at 13px, theme button fixed at theme_w).
+pub fn tb_w() -> f32 { 394.0 }
+/// Fixed theme-button width: fits "Bloodmark" (9 x 7.8 + 16 pad + 2 border = 88.2), so the group never moves.
+pub fn theme_w() -> f32 { 90.0 }
+
+priv fn draw_top(mut v: ui.View<Msg>, s: State, st: Sty) {
+    let vw: f32 = v.width()
+    let room: f32 = vw - body_x(s.side_open) - tb_w() - 8.0
+    let budget: u64 = if room < 70.0 { 8u64 } else { (room / 8.4).to_u64() }
+    v.row("top", ui.Box { h: .Fixed(top_h()), align: .Center, style: st.top }) { mut v =>
+        v.row("brandw", ui.Box { w: .Fixed(brand_w(s.side_open)), h: .Fill, align: .Center, pad: ui.Insets { left: 78.0 } }) { mut v =>
+            v.text("brand", st.name.clone(), st.brand)
+        }
+        v.row("tt", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: body_x(s.side_open) - brand_w(s.side_open) } }) { mut v =>
+            if s.has_note {
+                let pre: str = path_prefix(s.cur.clone())
+                let file: str = path_file(s.cur.clone())
+                let tail: u64 = if s.dirty() { 2u64 } else { 0u64 }
+                let avail: u64 = if budget > tail + 4u64 { budget - tail } else { 4u64 }
+                if pre.len() + file.len() > avail { pre = "" }
+                if pre.len() > 0u64 { v.text("pre", pre, st.pathm) }
+                v.text("cur", ellipsize(file, avail), st.title)
+                if s.dirty() { v.text("dirty", " \u{25CF}", st.dirty) }
+            }
+        }
+        v.row("tb", ui.Box { w: .Hug, gap: 6.0, align: .Center, pad: ui.Insets { right: 16.0 } }) { mut v =>
+            v.button_box("theme", st.other.clone(), .Fixed(theme_w()), .Hug, st.cbtn, Msg.ToggleTheme)
+            v.describe(0u8, "Switch to ${st.other} theme")
+            v.button_box("side", "Sidebar", .Hug, .Hug, st.cbtn, Msg.ToggleSide)
+            v.describe(0u8, "Toggle sidebar")
+            v.button_box("new", "New", .Hug, .Hug, st.cbtn, Msg.NewToggle)
+            v.button_box("save", "Save", .Hug, .Hug, st.cbtn, Msg.Save)
+            v.button_box("undo", "Undo", .Hug, .Hug, st.cbtn, Msg.Undo)
+            v.button_box("redo", "Redo", .Hug, .Hug, st.cbtn, Msg.Redo)
+        }
+    }
+}
+
+/// Cut to `max` bytes at a char boundary with a trailing ellipsis (snippets keep their start).
+pub fn clip_end(s: str, max: u64) -> str {
+    if s.len() <= max || max < 2u64 { return s.clone() }
+    let h: u64 = s.floor_char_boundary(max - 1u64)
+    let a: view str = s[0u64..h]
+    "${a}\u{2026}"
+}
+
+/// Characters of a 12px snippet that fit beside a `used`-byte 13px name in the 760px reading column.
+pub fn mention_budget(vw: f32, side_open: bool, used: u64) -> u64 {
+    let col: f32 = vw - body_x(side_open) - 32.0
+    let w: f32 = if col > 760.0 { 760.0 } else { col }
+    let room: f32 = w - 8.0 - 12.0 - 10.0 - char_w() * used.to_f32()
+    if room < 8.0 * 7.2 { 8u64 } else { (room / 7.2).to_u64() }
+}
+
+/// "Linked mentions (N)" under a hairline: source note in body colour, muted one-line snippet. Hidden when N = 0.
+priv fn draw_mentions(mut v: ui.View<Msg>, s: State, st: Sty) {
+    if s.mentions.len() == 0u64 { return }
+    let vw: f32 = v.width()
+    v.rect("mhair", ui.Box { h: .Fixed(1.0), style: st.rule })
+    v.col("ment", ui.Box { gap: 2.0 }) { mut v =>
+        v.text("mh", "Linked mentions (${s.mentions.len()})", st.muted)
+        for k in 0u64..s.mentions.len() {
+            let m: core.Backlink = s.mentions[k].clone()
+            let name: str = core.path_stem(core.path_base(m.source.clone()))
+            let shown: str = ellipsize(name.clone(), 28u64)
+            v.row("m${k}", ui.Box { h: .Hug, gap: 10.0, align: .Center, style: st.file }) { mut v =>
+                v.on_click(Msg.Open(m.source.clone()))
+                v.describe(0u8, "Mention in ${name}, line ${m.line}")
+                v.text("n", shown.clone(), st.file_txt)
+                v.text("sn", clip_end(m.snippet.clone(), mention_budget(vw, s.side_open, shown.len())), st.cap)
+            }
+        }
+    }
+}
+
+priv fn draw_main(mut v: ui.View<Msg>, s: State, st: Sty) {
+    v.col("main", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { left: if s.side_open { 32.0 } else { 224.0 }, top: 12.0, right: 32.0, bottom: 16.0 }, style: st.main }) { mut v =>
+        if !(s.pend is .None) {
+            v.col("guard", ui.Box { gap: 8.0, style: st.warn }) { mut v =>
+                v.text("gt", if s.pend is .Quit { "This note has unsaved changes. Save them before quitting?" } else { "This note has unsaved changes. Save them before continuing?" }, st.body)
+                v.row("gb", ui.Box { gap: 8.0 }) { mut v =>
+                    v.button_styled("gsave", "Save", st.btn, Msg.GuardSave)
+                    v.button_styled("gdisc", "Discard", st.btn, Msg.GuardDiscard)
+                    v.button_styled("gcanc", "Cancel", st.btn, Msg.GuardCancel)
+                }
+            }
+        }
+        v.scroll("doc", ui.Box { h: .Fill, max_w: 760.0, gap: 8.0, pad: ui.Insets.all(4.0) }) { mut v =>
+            let i: u64 = 0u64
+            let more: bool = false
+            let emitted: bool = false
+            while i < s.rl.len() {
+                if s.act && s.rl[i].block == s.act_ix {
+                    if !emitted { draw_editor(mut v, s, st); emitted = true }
+                    i = i + 1u64
+                    continue
+                }
+                if s.rl[i].block >= s.shown { more = true; break }
+                if s.rl[i].kind is .Front {
+                    let blk: u64 = s.rl[i].block
+                    let j: u64 = i
+                    while j < s.rl.len() && s.rl[j].block == blk && s.rl[j].kind is .Front { j = j + 1u64 }
+                    let from: u64 = i
+                    v.col("fm${i}", ui.Box { gap: 2.0, style: st.front }) { mut v =>
+                        for k in from..j {
+                            v.text("t${k}", s.rl[k].text.clone(), st.fmono)
+                            v.on_click(Msg.Activate(blk))
+                        }
+                    }
+                    i = j
+                    continue
+                }
+                draw_line(mut v, s.rl[i], i, st)
+                i = i + 1u64
+            }
+            if more { v.button_styled("more", "Load more blocks", st.btn, Msg.More) }
+            draw_mentions(mut v, s, st)
+        }
+    }
+}
+
+pub fn status_h() -> f32 { 26.0 }
+
+priv fn draw_status(mut v: ui.View<Msg>, s: State, st: Sty) {
+    v.row("status", ui.Box { h: .Fixed(status_h()), align: .Center, gap: 14.0, style: st.sbar }) { mut v =>
+        v.text("load", s.load_text(), st.stxt)
+        v.text("blocks", s.blocks_text(), st.stxt)
+        if s.has_note { v.text("words", s.words_text(), st.stxt) }
+        if s.status.len() > 0u64 { v.text("msg", s.status.clone(), st.stxt) }
+        v.rect("sp", ui.Box { w: .Fill })
+        v.text("hints", hints_text(), st.stxt)
+        v.text("frame", s.frame_text(), st.stxt)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let st = make_styles(mut v, theme_of(s.theme), s.fade == 1u8)
+    if s.fatal.len() > 0u64 {
+        v.col("fatal", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(32.0), style: st.root }) { mut v =>
+            v.text("ft", "Bloodmark cannot start", st.title)
+            v.text("fm", s.fatal.clone(), st.err)
+        }
+        return
+    }
+    v.key(.Char { ch: 115u32 }, ui.Mods { cmd: true }, Msg.Save)
+    for ch in [107u32, 75u32, 102u32, 70u32] { v.key(.Char { ch }, ui.Mods { cmd: true }, Msg.FocusFilter) }
+    for ch in [110u32, 78u32] { v.key(.Char { ch }, ui.Mods { cmd: true }, Msg.NewKey) }
+    for ch in [102u32, 70u32] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, Msg.SearchToggle) }
+    v.key(.Char { ch: 92u32 }, ui.Mods { cmd: true }, Msg.ToggleSide)
+    for ch in [116u32, 84u32] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, Msg.ToggleTheme) }
+    v.key(.Char { ch: 91u32 }, ui.Mods { cmd: true }, Msg.HistBack)
+    v.key(.Char { ch: 93u32 }, ui.Mods { cmd: true }, Msg.HistFwd)
+    if !s.act && !s.new_open && s.pend is .None {
+        v.key(.Up, ui.Mods {}, Msg.NavPrev)
+        v.key(.Down, ui.Mods {}, Msg.NavNext)
+    }
+    if s.act && !s.fin && !s.new_open && s.pend is .None && s.foc < s.lines.len() {
+        let nm = ui.Mods {}
+        v.key(.Enter, nm, Msg.Enter(s.foc))
+        v.key(.Enter, ui.Mods { shift: true }, Msg.Enter(s.foc))
+        v.key(.Up, nm, Msg.LineUp(s.foc))
+        v.key(.Down, nm, Msg.LineDown(s.foc))
+        v.key(.Escape, nm, Msg.EscEdit)
+        let sel = s.lines[s.foc].selection
+        if s.foc > 0u64 && sel.anchor == 0u64 && sel.caret == 0u64 { v.key(.Backspace, nm, Msg.Back(s.foc)) }
+    }
+    if !s.act {
+        for ch in [122u32, 90u32] {
+            v.key(.Char { ch }, ui.Mods { cmd: true }, Msg.Undo)
+            v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, Msg.Redo)
+            v.key(.Char { ch }, ui.Mods { ctrl: true }, Msg.Undo)
+            v.key(.Char { ch }, ui.Mods { ctrl: true, shift: true }, Msg.Redo)
+        }
+    }
+    v.col("root", ui.Box { h: .Fill, style: st.root }) { mut v =>
+        draw_top(mut v, s, st)
+        v.rect("hdiv", ui.Box { h: .Fixed(1.0), style: st.rule })
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            if s.side_open {
+                draw_sidebar(mut v, s, st)
+                v.rect("vdiv", ui.Box { w: .Fixed(1.0), h: .Fill, style: st.rule })
+            }
+            draw_main(mut v, s, st)
+        }
+        v.rect("sdiv", ui.Box { h: .Fixed(1.0), style: st.sline })
+        draw_status(mut v, s, st)
+    }
+}

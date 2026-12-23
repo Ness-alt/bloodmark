@@ -1,0 +1,491 @@
+{
+  "world": "Vermilion Reach",
+  "description": "Structured catalog of Tier 1 hero notes used by scripts/gen_vault.py. Formula, Mohs hardness, streak, specific gravity, crystal system and grades are taken from sandbox_notes/rock_world/minerals/*.md.",
+  "minerals": [
+    {
+      "slug": "almandine",
+      "title": "Almandine",
+      "formula": "Fe3Al2(SiO4)3",
+      "mohs": "7–7.5",
+      "streak": "White",
+      "specific_gravity": "3.8–4.3",
+      "crystal_system": "Cubic (isometric)",
+      "grades": [
+        "Blood Garnet",
+        "Tumbler",
+        "Grit"
+      ],
+      "mines": [
+        "garnet_vein",
+        "ironstreak_cut"
+      ],
+      "trader": "brannoc_weigh",
+      "base_marks": 4
+    },
+    {
+      "slug": "bloodstone",
+      "title": "Bloodstone",
+      "formula": "SiO2 (chalcedony with iron-oxide spots)",
+      "mohs": "6.5–7",
+      "streak": "White",
+      "specific_gravity": "2.61–2.65",
+      "crystal_system": "Trigonal (microcrystalline quartz)",
+      "grades": [
+        "Icon Grade",
+        "Carver",
+        "Tumbler"
+      ],
+      "mines": [
+        "copper_crown",
+        "ash_drift"
+      ],
+      "trader": "widow_oquinn",
+      "base_marks": 22
+    },
+    {
+      "slug": "carnelian",
+      "title": "Carnelian",
+      "formula": "SiO2 (chalcedony, iron-stained)",
+      "mohs": "6.5–7",
+      "streak": "White",
+      "specific_gravity": "2.58–2.64",
+      "crystal_system": "Trigonal (microcrystalline quartz)",
+      "grades": [
+        "Lamp Grade",
+        "Bead",
+        "Kiln-Dark"
+      ],
+      "mines": [
+        "carmine_pit",
+        "ochre_shelves"
+      ],
+      "trader": "guild_clerk_tesser",
+      "base_marks": 6
+    },
+    {
+      "slug": "cinnabar",
+      "title": "Cinnabar",
+      "formula": "HgS",
+      "mohs": "2–2.5",
+      "streak": "Scarlet to crimson",
+      "specific_gravity": "8.0–8.2",
+      "crystal_system": "Trigonal",
+      "grades": [
+        "Vermilion Prime",
+        "Kiln Grade",
+        "Dross"
+      ],
+      "mines": [
+        "quicksilver_drop",
+        "ash_drift"
+      ],
+      "trader": "vane_and_sons_assay",
+      "base_marks": 14
+    },
+    {
+      "slug": "cuprite",
+      "title": "Cuprite",
+      "formula": "Cu2O",
+      "mohs": "3.5–4",
+      "streak": "Brownish-red (shining)",
+      "specific_gravity": "5.85–6.15",
+      "crystal_system": "Cubic (isometric)",
+      "grades": [
+        "Ruby Copper",
+        "Tile Ore",
+        "Earthy"
+      ],
+      "mines": [
+        "copper_crown",
+        "ironstreak_cut"
+      ],
+      "trader": "guild_warden_ashby",
+      "base_marks": 8
+    },
+    {
+      "slug": "hematite",
+      "title": "Hematite",
+      "formula": "Fe2O3",
+      "mohs": "5–6.5",
+      "streak": "Cherry-red to red-brown",
+      "specific_gravity": "5.0–5.3",
+      "crystal_system": "Trigonal",
+      "grades": [
+        "Mirror Specular",
+        "Black Ore",
+        "Ruddle"
+      ],
+      "mines": [
+        "ironstreak_cut",
+        "ochre_shelves"
+      ],
+      "trader": "salt_road_factors",
+      "base_marks": 2
+    },
+    {
+      "slug": "obsidian",
+      "title": "Obsidian",
+      "formula": "SiO2 (volcanic glass)",
+      "mohs": "5–5.5",
+      "streak": "White",
+      "specific_gravity": "2.35–2.60",
+      "crystal_system": "Amorphous (no crystal lattice)",
+      "grades": [
+        "Mirror Grade",
+        "Blade",
+        "Sheen",
+        "Rough"
+      ],
+      "mines": [
+        "glass_caldera",
+        "ash_drift"
+      ],
+      "trader": "salt_road_factors",
+      "base_marks": 5
+    },
+    {
+      "slug": "pyrope",
+      "title": "Pyrope",
+      "formula": "Mg3Al2(SiO4)3",
+      "mohs": "7–7.5",
+      "streak": "White (none)",
+      "specific_gravity": "3.65–3.84",
+      "crystal_system": "Cubic (isometric)",
+      "grades": [
+        "Carbuncle",
+        "Garnet Row",
+        "Crush"
+      ],
+      "mines": [
+        "carmine_pit",
+        "garnet_vein"
+      ],
+      "trader": "carmine_hand_factor",
+      "base_marks": 18
+    },
+    {
+      "slug": "realgar",
+      "title": "Realgar",
+      "formula": "As4S4",
+      "mohs": "1.5–2",
+      "streak": "Orange-yellow to pale orange",
+      "specific_gravity": "3.56",
+      "crystal_system": "Monoclinic",
+      "grades": [
+        "Specimen",
+        "Firework",
+        "Dross (banned as ore feed)"
+      ],
+      "mines": [
+        "ash_drift",
+        "quicksilver_drop"
+      ],
+      "trader": "sable_runner",
+      "base_marks": 9
+    },
+    {
+      "slug": "red_jasper",
+      "title": "Red Jasper",
+      "formula": "SiO2 (with Fe2O3 inclusions)",
+      "mohs": "6.5–7",
+      "streak": "White",
+      "specific_gravity": "2.58–2.91",
+      "crystal_system": "Trigonal (microcrystalline quartz)",
+      "grades": [
+        "Seam Red",
+        "Brick",
+        "Rubble"
+      ],
+      "mines": [
+        "ochre_shelves",
+        "carmine_pit"
+      ],
+      "trader": "hoyt_streak_house",
+      "base_marks": 4
+    },
+    {
+      "slug": "red_ochre",
+      "title": "Red Ochre",
+      "formula": "Fe2O3 (earthy, hydrated/amorphous)",
+      "mohs": "1–2",
+      "streak": "Yellowish-red to red-brown",
+      "specific_gravity": "2.2–2.7 (earthy mass, variable)",
+      "crystal_system": "Amorphous / earthy aggregate (no visible crystals)",
+      "grades": [
+        "Vermilion-Red",
+        "Brick-Red",
+        "Fill"
+      ],
+      "mines": [
+        "ochre_shelves",
+        "ironstreak_cut"
+      ],
+      "trader": "brannoc_weigh",
+      "base_marks": 1
+    },
+    {
+      "slug": "spinel",
+      "title": "Spinel",
+      "formula": "MgAl2O4",
+      "mohs": "7.5–8",
+      "streak": "White",
+      "specific_gravity": "3.5–3.7",
+      "crystal_system": "Cubic (isometric)",
+      "grades": [
+        "Flame Spinel",
+        "Balas",
+        "Drum"
+      ],
+      "mines": [
+        "glass_caldera",
+        "copper_crown"
+      ],
+      "trader": "kiln_quarter_broker",
+      "base_marks": 20
+    }
+  ],
+  "mines": [
+    {
+      "slug": "ash_drift",
+      "title": "Ash Drift",
+      "primary": "cinnabar",
+      "minerals": [
+        "cinnabar",
+        "realgar",
+        "bloodstone",
+        "obsidian",
+        "hematite"
+      ],
+      "traders": [
+        "salt_road_factors",
+        "sable_runner",
+        "vane_and_sons_assay",
+        "widow_oquinn"
+      ]
+    },
+    {
+      "slug": "carmine_pit",
+      "title": "Carmine Pit",
+      "primary": "pyrope",
+      "minerals": [
+        "pyrope",
+        "carnelian",
+        "red_jasper"
+      ],
+      "traders": [
+        "carmine_hand_factor",
+        "hoyt_streak_house"
+      ]
+    },
+    {
+      "slug": "copper_crown",
+      "title": "Copper Crown",
+      "primary": "cuprite",
+      "minerals": [
+        "cuprite",
+        "bloodstone",
+        "spinel",
+        "hematite"
+      ],
+      "traders": [
+        "kiln_quarter_broker",
+        "widow_oquinn",
+        "guild_warden_ashby",
+        "salt_road_factors"
+      ]
+    },
+    {
+      "slug": "garnet_vein",
+      "title": "Garnet Vein",
+      "primary": "pyrope",
+      "minerals": [
+        "pyrope",
+        "almandine",
+        "obsidian"
+      ],
+      "traders": [
+        "carmine_hand_factor",
+        "brannoc_weigh"
+      ]
+    },
+    {
+      "slug": "glass_caldera",
+      "title": "Glass Caldera",
+      "primary": "obsidian",
+      "minerals": [
+        "obsidian",
+        "spinel"
+      ],
+      "traders": [
+        "salt_road_factors",
+        "kiln_quarter_broker"
+      ]
+    },
+    {
+      "slug": "ironstreak_cut",
+      "title": "Ironstreak Cut",
+      "primary": "hematite",
+      "minerals": [
+        "almandine",
+        "cuprite",
+        "red_ochre",
+        "hematite"
+      ],
+      "traders": [
+        "guild_warden_ashby",
+        "salt_road_factors",
+        "brannoc_weigh"
+      ]
+    },
+    {
+      "slug": "ochre_shelves",
+      "title": "Ochre Shelves",
+      "primary": "red_ochre",
+      "minerals": [
+        "red_ochre",
+        "hematite",
+        "red_jasper",
+        "carnelian"
+      ],
+      "traders": [
+        "hoyt_streak_house",
+        "guild_clerk_tesser",
+        "brannoc_weigh",
+        "salt_road_factors"
+      ]
+    },
+    {
+      "slug": "quicksilver_drop",
+      "title": "Quicksilver Drop",
+      "primary": "cinnabar",
+      "minerals": [
+        "cinnabar",
+        "realgar"
+      ],
+      "traders": [
+        "vane_and_sons_assay"
+      ]
+    }
+  ],
+  "traders": [
+    {
+      "slug": "brannoc_weigh",
+      "title": "Brannoc Weigh",
+      "role": "mule-train master & weighmaster"
+    },
+    {
+      "slug": "carmine_hand_factor",
+      "title": "Carmine Hand Factor",
+      "role": "caravan factor"
+    },
+    {
+      "slug": "guild_clerk_tesser",
+      "title": "Guild Clerk Tesser",
+      "role": "guild clerk & registrar"
+    },
+    {
+      "slug": "guild_warden_ashby",
+      "title": "Guild Warden Ashby",
+      "role": "guild warden"
+    },
+    {
+      "slug": "hoyt_streak_house",
+      "title": "Hoyt Streak House",
+      "role": "streak house"
+    },
+    {
+      "slug": "kiln_quarter_broker",
+      "title": "Kiln Quarter Broker",
+      "role": "gem & glass broker"
+    },
+    {
+      "slug": "sable_runner",
+      "title": "The Sable Runner",
+      "role": "night caravan / smuggler"
+    },
+    {
+      "slug": "salt_road_factors",
+      "title": "Salt Road Factors' Concern",
+      "role": "bulk caravan concern"
+    },
+    {
+      "slug": "vane_and_sons_assay",
+      "title": "Vane & Sons Assay",
+      "role": "assay house"
+    },
+    {
+      "slug": "widow_oquinn",
+      "title": "Widow O'Quinn",
+      "role": "pawnbroker & signet cutter"
+    }
+  ],
+  "pairings": [
+    {
+      "mine": "ash_drift",
+      "minerals": [
+        "cinnabar",
+        "realgar",
+        "bloodstone",
+        "obsidian",
+        "hematite"
+      ]
+    },
+    {
+      "mine": "carmine_pit",
+      "minerals": [
+        "pyrope",
+        "carnelian",
+        "red_jasper"
+      ]
+    },
+    {
+      "mine": "copper_crown",
+      "minerals": [
+        "cuprite",
+        "bloodstone",
+        "spinel",
+        "hematite"
+      ]
+    },
+    {
+      "mine": "garnet_vein",
+      "minerals": [
+        "pyrope",
+        "almandine",
+        "obsidian"
+      ]
+    },
+    {
+      "mine": "glass_caldera",
+      "minerals": [
+        "obsidian",
+        "spinel"
+      ]
+    },
+    {
+      "mine": "ironstreak_cut",
+      "minerals": [
+        "almandine",
+        "cuprite",
+        "red_ochre",
+        "hematite"
+      ]
+    },
+    {
+      "mine": "ochre_shelves",
+      "minerals": [
+        "red_ochre",
+        "hematite",
+        "red_jasper",
+        "carnelian"
+      ]
+    },
+    {
+      "mine": "quicksilver_drop",
+      "minerals": [
+        "cinnabar",
+        "realgar"
+      ]
+    }
+  ]
+}

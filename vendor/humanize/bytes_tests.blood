@@ -1,0 +1,134 @@
+/// Tests for `bytes`, `bytes_binary` and `parse_bytes`.
+namespace humanize.tests
+
+/// `parse_bytes`, with a failure shown as text so tests can compare it.
+priv fn parsed_bytes(s: str) -> str {
+    try {
+        "${humanize.parse_bytes(s)?}"
+    } catch {
+        Malformed { at } => "malformed at $at",
+        std.Overflow {} => "overflow",
+    }
+}
+
+test "bytes uses powers of 1,000" {
+    assert humanize.bytes(0) == "0 B"
+    assert humanize.bytes(1) == "1 B"
+    assert humanize.bytes(999) == "999 B"
+    assert humanize.bytes(1_000) == "1 KB"
+    assert humanize.bytes(1_536) == "1.5 KB"
+    assert humanize.bytes(82_854_982) == "82.9 MB"
+    assert humanize.bytes(1_000_000_000) == "1 GB"
+    assert humanize.bytes(2_500_000_000_000) == "2.5 TB"
+    assert humanize.bytes(7_000_000_000_000_000) == "7 PB"
+    assert humanize.bytes(std.u64.MAX) == "18.4 EB"
+}
+
+test "bytes_binary uses powers of 1,024" {
+    assert humanize.bytes_binary(0) == "0 B"
+    assert humanize.bytes_binary(1_000) == "1,000 B"
+    assert humanize.bytes_binary(1_023) == "1,023 B"
+    assert humanize.bytes_binary(1_024) == "1 KiB"
+    assert humanize.bytes_binary(1_536) == "1.5 KiB"
+    assert humanize.bytes_binary(1_048_576) == "1 MiB"
+    assert humanize.bytes_binary(82_854_982) == "79 MiB"
+    assert humanize.bytes_binary(std.u64.MAX) == "16 EiB"
+}
+
+test "sizes move to the next unit when rounding reaches it" {
+    assert humanize.bytes(999_949) == "999.9 KB"
+    assert humanize.bytes(999_950) == "1 MB"
+    assert humanize.bytes(999_999_999) == "1 GB"
+    assert humanize.bytes_binary(1_048_524) == "1,023.9 KiB"
+    assert humanize.bytes_binary(1_048_525) == "1 MiB"
+}
+
+test "byte options change precision, padding and spacing" {
+    assert humanize.bytes_with(42, humanize.ByteOptions { keep_zeros: true }) == "42 B"
+    assert humanize.bytes_with(1_234_567, humanize.ByteOptions { decimals: 2 }) == "1.23 MB"
+    assert humanize.bytes_with(1_234_567, humanize.ByteOptions { decimals: 0 }) == "1 MB"
+    assert humanize.bytes_with(1_000_000, humanize.ByteOptions { keep_zeros: true }) == "1.0 MB"
+    assert humanize.bytes_with(1_000_000, humanize.ByteOptions { decimals: 3, keep_zeros: true }) == "1.000 MB"
+    assert humanize.bytes_with(1_050_000, humanize.ByteOptions { decimals: 3 }) == "1.05 MB"
+    assert humanize.bytes_with(1_000_001, humanize.ByteOptions { decimals: 6 }) == "1.000001 MB"
+    assert humanize.bytes_with(1_536, humanize.ByteOptions { units: .Binary, space: false }) == "1.5KiB"
+}
+
+test "decimal bytes are exact at the most decimals allowed" {
+    let all = humanize.ByteOptions { decimals: 18 }
+    assert humanize.bytes_with(std.u64.MAX, all) == "18.446744073709551615 EB"
+    assert humanize.bytes_with(1_234_567_890_123_456_789, all) == "1.234567890123456789 EB"
+}
+
+test "binary display rounding can lose a byte or exceed the parser range" {
+    let binary = humanize.ByteOptions { units: .Binary, decimals: 18 }
+    let text = humanize.bytes_with(1_048_577, binary)
+    assert text == "1.000000953674316406 MiB"
+    assert humanize.parse_bytes(text)? == 1_048_576
+    assert parsed_bytes(humanize.bytes_binary(std.u64.MAX)) == "overflow"
+    assert humanize.parse_bytes(humanize.comma_u64(std.u64.MAX))? == std.u64.MAX
+}
+
+test "parse_bytes reads plain counts and both kinds of unit" {
+    assert parsed_bytes("0") == "0"
+    assert parsed_bytes("42") == "42"
+    assert parsed_bytes("42B") == "42"
+    assert parsed_bytes("42 MB") == "42000000"
+    assert parsed_bytes("42MiB") == "44040192"
+    assert parsed_bytes("1.5 KB") == "1500"
+    assert parsed_bytes("1.5 KiB") == "1536"
+    assert parsed_bytes("12.5 EB") == "12500000000000000000"
+    assert parsed_bytes("1 TB") == "1000000000000"
+    assert parsed_bytes("1 PiB") == "1125899906842624"
+}
+
+test "parse_bytes ignores case, outer spaces and a missing B" {
+    assert parsed_bytes("42mb") == "42000000"
+    assert parsed_bytes("42 mib") == "44040192"
+    assert parsed_bytes("42M") == "42000000"
+    assert parsed_bytes("42Mi") == "44040192"
+    assert parsed_bytes("  3 gb\n") == "3000000000"
+}
+
+test "parse_bytes is exact past the precision of a float" {
+    assert parsed_bytes("9007199254740993") == "9007199254740993"
+    assert parsed_bytes("18446744073709551615 B") == "18446744073709551615"
+    assert parsed_bytes("18.446744073709551615 EB") == "18446744073709551615"
+    assert parsed_bytes("1.234567890123456789 EB") == "1234567890123456789"
+}
+
+test "parse_bytes rounds part of a byte down" {
+    assert parsed_bytes("1.9 B") == "1"
+    assert parsed_bytes("1.0009 KB") == "1000"
+    assert parsed_bytes("0.99999999999999999999999999999 KB") == "999"
+}
+
+test "parse_bytes accepts commas only between groups of three" {
+    assert parsed_bytes("1,005.03 MB") == "1005030000"
+    assert parsed_bytes("1,234,567") == "1234567"
+    assert parsed_bytes("1,5 GB") == "malformed at 1"
+    assert parsed_bytes("1234,567") == "malformed at 4"
+    assert parsed_bytes("1,2345") == "malformed at 1"
+    assert parsed_bytes("1,") == "malformed at 1"
+}
+
+test "parse_bytes points at the first wrong byte" {
+    assert parsed_bytes("") == "malformed at 0"
+    assert parsed_bytes("   ") == "malformed at 3"
+    assert parsed_bytes("MB") == "malformed at 0"
+    assert parsed_bytes("-5 MB") == "malformed at 0"
+    assert parsed_bytes("5 XB") == "malformed at 2"
+    assert parsed_bytes("5 MBs") == "malformed at 2"
+    assert parsed_bytes("5. MB") == "malformed at 2"
+    assert parsed_bytes(".5 MB") == "malformed at 0"
+    assert parsed_bytes("5 MB 3") == "malformed at 5"
+    assert parsed_bytes("5 µB") == "malformed at 2"
+}
+
+test "parse_bytes reports sizes that do not fit" {
+    assert parsed_bytes("18446744073709551616") == "overflow"
+    assert parsed_bytes("16 EiB") == "overflow"
+    assert parsed_bytes("18.5 EB") == "overflow"
+    assert parsed_bytes("99999999999999999999999 B") == "overflow"
+    assert parsed_bytes("15.99 EiB") == "18435214858663483146"
+}

@@ -1,0 +1,42 @@
+/// The examples in README.md.
+namespace humanize.tests
+
+test "README: options" {
+    let took = std.time.seconds(7_509)
+    assert humanize.duration(took) == "2 hours, 5 minutes"
+    assert humanize.duration_with(took, humanize.DurationOptions { style: .Short, max_units: 3 }) == "2h 5m 9s"
+    assert humanize.bytes_with(1536, humanize.ByteOptions { decimals: 2, units: .Binary }) == "1.5 KiB"
+}
+
+priv fn read_limit(text: str) -> str {
+    try {
+        "limit is ${humanize.bytes(humanize.parse_bytes(text)?)}"
+    } catch {
+        Malformed { at } => "can't read the size at position $at",
+        std.Overflow {} => "that size is too large",
+    }
+}
+
+test "README: a decimal comma is refused" {
+    assert read_limit("1.5 GB") == "limit is 1.5 GB"
+    assert read_limit("1,5 GB") == "can't read the size at position 1"
+}
+
+test "README: reference" {
+    assert humanize.bytes(999_950) == "1 MB"
+    assert humanize.bytes(1536) == "1.5 KB"
+    assert humanize.bytes_binary(1536) == "1.5 KiB"
+    assert humanize.parse_bytes("1.5 GiB")? == 1610612736
+    assert humanize.duration(std.time.seconds(7509)) == "2 hours, 5 minutes"
+    assert humanize.clock(std.time.seconds(7509)) == "2:05:09"
+    assert humanize.parse_duration("1h30m")? == std.time.seconds(5400)
+    assert humanize.comma(1234567) == "1,234,567"
+    assert humanize.comma_f64(1234.5, 2) == "1,234.50"
+    assert humanize.ordinal(22) == "22nd"
+    assert humanize.compact(3400000) == "3.4M"
+    assert humanize.parse_compact("10k")? == 10000
+    assert humanize.metric(0.0047, "A") == "4.7 mA"
+    assert humanize.plural(3, "file") == "3 files"
+    assert humanize.plural_with(3, "child", "children") == "3 children"
+    assert humanize.list(["Ada", "Bo", "Cam"]) == "Ada, Bo and Cam"
+}

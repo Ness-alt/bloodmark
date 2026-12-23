@@ -1,0 +1,299 @@
+namespace core
+
+// Crash-safety fault sweep over every vault write (`vault_save`, `vault_create`, and create into a
+// new sub-directory; the vault has no rename or delete).
+// 
+// For each operation the sweep first runs it fault-free under `std.sim.SimFs` and counts the disk
+// ops N it makes (writes/syncs/truncates, and separately metadata ops such as rename). Then for
+// every k in 1..=N it re-runs it with the k-th op failing `EIO`, and again with the k-th metadata
+// op failing. Finally it sweeps the disk-full limit `space` across every byte count from 1 up past
+// what the operation needs. After each run, with faults off, the target file must hold EXACTLY the
+// old bytes (or be absent for a create) or EXACTLY the new bytes, never a mix and never truncated;
+// no stray temp file may remain beside it; `vault_list` must show only the expected notes; a failed
+// run must return an error and keep the note dirty.
+// 
+// Claim being tested: "never torn or corrupted". It is NOT a durability claim. `write_atomic`
+// gives atomic rename but does not fsync, so a power loss after a successful save may still lose
+// the new bytes (the old file or the new one survives, never a mix, but the save is not guaranteed
+// to be on disk). This sweep injects errors; it does not model power loss.
+
+priv struct SwDiskState {
+    priv fs: std.sim.SimFs,
+    priv eio_fired: u64,
+}
+
+priv shareable service SwProbe {
+    fn ops() -> u64;
+    fn meta_ops() -> u64;
+    fn eio_fired() -> u64;
+}
+
+priv fn sw_set_faults(mut m: std.sim.SimFs, f: std.sim.SimFsFaults) {
+    if f.eintr_mask != m.faults.eintr_mask { m.eintr_ops = 0u64 }
+    m.faults = f
+}
+
+priv fn sw_is_eio(r: std.Result<std.sim.SimOut, std.sys.IoError>) -> bool {
+    match r {
+        std.Result.Err { error } => match error.kind {
+            std.sys.IoKind.Other { code } => code == std.os.EIO
+            _ => false
+        }
+        std.Result.Ok { .. } => false
+    }
+}
+
+/// Counting `std.sim.Disk` over `SimFs`: exposes op counters and whether an armed `eio_at` fired.
+priv layer SwDisk(): std.sim.Disk, SwProbe {
+    let state: std.sync.Shared<std.sync.Mutex<SwDiskState>> = std.sync.Shared.new_mutex<SwDiskState>(SwDiskState {
+        fs: std.sim.sim_fs(std.sim.SimFsFaults { eio_at: 0u64, space: 0u64 }),
+        eio_fired: 0u64,
+    })
+
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        let got: std.Result<std.sim.SimOut, std.sys.IoError> = .Err(std.sys.io(std.sys.IoKind.Invalid, ""))
+        std.sync.Shared.with_mutex<SwDiskState, ()>(state, |mut s: SwDiskState| {
+            let armed: u64 = s.fs.faults.eio_at
+            let before: u64 = s.fs.ops
+            got = try {
+                .Ok(std.sim.sim_fs_run(mut s.fs, op)?)
+            } catch { e => .Err(e) }
+            if armed > 0u64 && before < armed && s.fs.ops == armed && sw_is_eio(got) {
+                s.eio_fired += 1u64
+            }
+        })
+        match move got {
+            .Ok(value) => value
+            .Err(error) => fail error
+        }
+    }
+
+    fn crash(seed: u64) {
+        std.sync.Shared.with_mutex<SwDiskState, ()>(state, |mut s: SwDiskState| { std.sim.sim_fs_crash(mut s.fs, seed) })
+    }
+
+    fn crash_from(mut t: std.Tape) {
+        std.sync.Shared.with_mutex<SwDiskState, ()>(state, |mut s: SwDiskState| { std.sim.sim_fs_crash_from(mut s.fs, mut t) })
+    }
+
+    fn faults(f: std.sim.SimFsFaults) {
+        std.sync.Shared.with_mutex<SwDiskState, ()>(state, |mut s: SwDiskState| { sw_set_faults(mut s.fs, f) })
+    }
+
+    fn faults_from(mut t: std.Tape, max_eio_op: u64, max_space: u64) {
+        let f: std.sim.SimFsFaults = std.sim.sim_fs_faults_from(mut t, max_eio_op, max_space)
+        std.sync.Shared.with_mutex<SwDiskState, ()>(state, |mut s: SwDiskState| { sw_set_faults(mut s.fs, f) })
+    }
+
+    fn ops() -> u64 {
+        let out: u64 = 0u64
+        std.sync.Shared.with_mutex<SwDiskState, ()>(state, |mut s: SwDiskState| { out = s.fs.ops })
+        out
+    }
+
+    fn meta_ops() -> u64 {
+        let out: u64 = 0u64
+        std.sync.Shared.with_mutex<SwDiskState, ()>(state, |mut s: SwDiskState| { out = s.fs.meta_ops })
+        out
+    }
+
+    fn eio_fired() -> u64 {
+        let out: u64 = 0u64
+        std.sync.Shared.with_mutex<SwDiskState, ()>(state, |mut s: SwDiskState| { out = s.eio_fired })
+        out
+    }
+}
+
+priv fn sw_s(x: str) -> str { x.clone() }
+priv fn sw_old() -> str { "old note body\n" }
+priv fn sw_new() -> str { "# a considerably longer replacement\n\nwith a second paragraph of new text\n" }
+priv fn sw_other() -> str { "other\n" }
+
+/// Which write is swept: 0 = save over an existing note, 1 = create a new top-level note,
+/// 2 = create a note inside a directory that does not exist yet.
+priv fn sw_rel(which: u8) -> str {
+    if which == 0u8 { "n.md" } else if which == 1u8 { "fresh.md" } else { "newdir/fresh.md" }
+}
+
+/// Fault policy for one run. mode 0 = EIO at the k-th disk op after `ops0`, 1 = EIO at the k-th
+/// metadata op after `meta0`, 2 = disk-full at `k` bytes, 3 = short write (prefix applied, then EIO) at the k-th op.
+priv fn sw_faults(mode: u8, k: u64, ops0: u64, meta0: u64) -> std.sim.SimFsFaults {
+    if mode == 0u8 {
+        std.sim.SimFsFaults { eio_at: ops0 + k, space: 0u64 }
+    } else if mode == 3u8 {
+        std.sim.SimFsFaults { eio_at: 0u64, space: 0u64, short_write_at: ops0 + k }
+    } else if mode == 1u8 {
+        std.sim.SimFsFaults { eio_at: 0u64, space: 0u64, meta_eio_at: meta0 + k }
+    } else {
+        std.sim.SimFsFaults { eio_at: 0u64, space: k }
+    }
+}
+
+/// Sorted entry names of `dir`; empty when it does not exist.
+priv fn sw_names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    try {
+        let es: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir)?
+        for e in es { out.push(e.name.clone()) }
+    } catch { std.sys.IoError { .. } => () }
+    out.sort()
+    out
+}
+
+/// Bytes at `path` as text, or `None` if the file is absent. Any other read failure is a miss.
+priv fn sw_content(path: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let there: bool = std.sys.Fs.exists(path)?
+        if !there { return Option.None }
+        Option.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option.Some("<<read failed>>"),
+        std.Malformed { .. } => Option.Some("<<not utf8>>"),
+    }
+}
+
+@derive(Copy)
+priv struct SwRes {
+    priv ok: bool,
+    priv failed: bool,
+    priv fired: u64,
+    priv ops: u64,
+    priv meta: u64,
+}
+
+/// One run of operation `which` under fault `mode`/`k`. `k == 0` is the fault-free baseline.
+/// `ok` is true only if every invariant held after the run.
+priv fn sw_run(which: u8, mode: u8, k: u64) -> SwRes needs { std.sim.Disk, SwProbe } fails { std.sys.IoError, VaultError } {
+    let ok: bool = true
+    let failed: bool = false
+    let fired: u64 = 0u64
+    let ops: u64 = 0u64
+    let meta: u64 = 0u64
+    provide { std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/other.md", std.bytes.of_str(sw_other()))?
+        if which == 0u8 { std.sys.Fs.write("sandbox_notes/n.md", std.bytes.of_str(sw_old()))? }
+        let rel: str = sw_rel(which)
+        let path: str = "sandbox_notes/${rel}"
+        let before: Vec<str> = vault_list()?
+        let ops0: u64 = SwProbe.ops()
+        let meta0: u64 = SwProbe.meta_ops()
+        if k > 0u64 { std.sim.Disk.faults(sw_faults(mode, k, ops0, meta0)) }
+        let n: Note = Note.new(sw_new())
+        n.dirty = true
+        let r = if which == 0u8 {
+            try vault_save(mut n, rel)
+        } else {
+            try { let _ = vault_create(rel, sw_new())?; () }
+        }
+        failed = r.err() is .Some(_)
+        ops = SwProbe.ops() - ops0
+        meta = SwProbe.meta_ops() - meta0
+        fired = SwProbe.eio_fired()
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 0u64 })
+        let got: Option<str> = sw_content(path)
+        let old: Option<str> = if which == 0u8 { Option.Some(sw_old()) } else { Option.None }
+        let after: Vec<str> = vault_list()?
+        let listed: Vec<str> = []
+        for p in before { listed.push(p.clone()) }
+        if failed {
+            // Exactly the old bytes (or still absent), same notes, note still dirty.
+            if got != old { ok = false }
+            if after != before { ok = false }
+            if which == 0u8 && !n.dirty { ok = false }
+        } else {
+            // Success: exactly the new bytes, and the note is clean (save) / listed (create).
+            if got != Option.Some(sw_new()) { ok = false }
+            if which == 0u8 && n.dirty { ok = false }
+            if which != 0u8 {
+                listed.push(rel.clone())
+                listed.sort()
+                if after != listed { ok = false }
+            }
+        }
+        // No stray temp files beside the target, failed or not.
+        let dir: str = parent_dir(rel)
+        let names: Vec<str> = sw_names(dir)
+        let want: Vec<str> = []
+        if which == 0u8 {
+            want.push(sw_s("n.md"))
+            want.push(sw_s("other.md"))
+        } else if which == 1u8 {
+            want.push(sw_s("other.md"))
+            if !failed { want.push(sw_s("fresh.md")) }
+            want.sort()
+        } else if !failed {
+            want.push(sw_s("fresh.md"))
+        }
+        if which == 2u8 {
+            if names != want { ok = false }
+            let root: Vec<str> = sw_names("sandbox_notes")
+            let ok_root: bool = root == ["newdir", "other.md"] || root == ["other.md"]
+            if !ok_root { ok = false }
+        } else if names != want {
+            ok = false
+        }
+        // The seeded neighbour is untouched.
+        if sw_content("sandbox_notes/other.md") != Option.Some(sw_other()) { ok = false }
+    }
+    SwRes { ok, failed, fired, ops, meta }
+}
+
+/// Each run gets a fresh simulated disk.
+priv fn sw_one(which: u8, mode: u8, k: u64) -> SwRes fails { std.sys.IoError, VaultError } {
+    provide { SwDisk } { sw_run(which, mode, k)? }
+}
+
+priv fn sw_sweep(which: u8) fails { std.sys.IoError, VaultError } {
+    // Fault-free baseline: counts N and must succeed with exactly the new bytes.
+    let base: SwRes = sw_one(which, 0u8, 0u64)?
+    assert base.ok && !base.failed && base.fired == 0u64
+    let n_ops: u64 = base.ops
+    let n_meta: u64 = base.meta
+    assert n_ops > 0u64
+    let points: u64 = 0u64
+    // EIO at every write/sync/truncate: the fault must fire, the op must fail, nothing torn.
+    for k in 1u64..(n_ops + 1u64) {
+        let r: SwRes = sw_one(which, 0u8, k)?
+        assert r.ok && r.failed && r.fired == 1u64
+        points += 1u64
+    }
+    // EIO at every metadata op (rename, stat, ...): failed or not, never torn.
+    let meta_failed: u64 = 0u64
+    for k in 1u64..(n_meta + 1u64) {
+        let r: SwRes = sw_one(which, 1u8, k)?
+        assert r.ok
+        if r.failed { meta_failed += 1u64 }
+        points += 1u64
+    }
+    // Short write (a prefix lands, then EIO) at every write op: the torn prefix must never be visible.
+    for k in 1u64..(n_ops + 1u64) {
+        let r: SwRes = sw_one(which, 3u8, k)?
+        assert r.ok
+        points += 1u64
+    }
+    // Disk full at every size from 1 byte past the largest total the run could need.
+    let need: u64 = sw_new().len() + sw_old().len() + sw_other().len() + 8u64
+    let full_failed: u64 = 0u64
+    let full_ok: u64 = 0u64
+    for sp in 1u64..(need + 1u64) {
+        let r: SwRes = sw_one(which, 2u8, sp)?
+        assert r.ok
+        if sp < sw_new().len() { assert r.failed }
+        if r.failed { full_failed += 1u64 } else { full_ok += 1u64 }
+        points += 1u64
+    }
+    assert full_failed >= sw_new().len() - 1u64 && full_ok > 0u64
+}
+
+test "fault sweep: vault_save over an existing note is old-or-new at every fault point" {
+    sw_sweep(0u8)?
+}
+
+test "fault sweep: vault_create of a new note is absent-or-new at every fault point" {
+    sw_sweep(1u8)?
+}
+
+test "fault sweep: vault_create into a new directory is absent-or-new at every fault point" {
+    sw_sweep(2u8)?
+}

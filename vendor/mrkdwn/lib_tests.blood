@@ -1,0 +1,98 @@
+namespace mrkdwn
+
+/// Renders with the fast paths and without them, checks that they agree, and returns the HTML.
+priv fn both(src: [u8]) -> str {
+    let fast = Renderer.new()
+    let plain = Renderer.plain()
+    let html = std.text.from_utf8_lossy(fast.html(src))
+    assert html == std.text.from_utf8_lossy(plain.html(src))
+    html
+}
+
+test "blocks and inlines" {
+    assert both(b"# Hello\n\nSome *markdown* and **`code`**.\n") == "<h1>Hello</h1>\n<p>Some <em>markdown</em> and <strong><code>code</code></strong>.</p>\n"
+    assert both(b"***a** b*") == "<p><em><strong>a</strong> b</em></p>\n"
+    assert both(b"[a](/u \"t\") ![b](<c d>)") == "<p><a href=\"/u\" title=\"t\">a</a> <img src=\"c%20d\" alt=\"b\" /></p>\n"
+    assert both(b"```rust ignore\nx < y\n```\n") == "<pre><code class=\"language-rust\">x &lt; y\n</code></pre>\n"
+}
+
+test "to_html renders one document into memory of its own" {
+    assert std.text.from_utf8_lossy(to_html(b"a\n")) == "<p>a</p>\n"
+    assert to_html(b"").len() == 0
+}
+
+test "brackets around blanks after a link stay as text" {
+    assert both(b"[a][ ] [a][]\n\n[a]: /u\n") == "<p><a href=\"/u\">a</a>[ ] <a href=\"/u\">a</a></p>\n"
+}
+
+test "an empty document has no HTML" {
+    assert both(b"") == ""
+    assert both(b"\n \n\t\n") == ""
+}
+
+test "a definition can follow its use" {
+    assert both(b"[a] [b][A]\n\n[a]: /x&y 'q'\n") == "<p><a href=\"/x&amp;y\" title=\"q\">a</a> <a href=\"/x&amp;y\" title=\"q\">b</a></p>\n"
+}
+
+test "labels match by full case folding" {
+    let src = "[ẞ]\n\n[SS]: /u\n"
+    assert both(src) == "<p><a href=\"/u\">ẞ</a></p>\n"
+}
+
+test "an escaped ! before a link does not make it an image" {
+    assert both(b"\\![a]\n\n[a]: /u\n") == "<p>!<a href=\"/u\">a</a></p>\n"
+}
+
+test "an underline right after definitions is text, unless it is a thematic break" {
+    assert both(b"[a]: /u\n-\n") == "<p>-</p>\n"
+    assert both(b"[a]: /u\n===\n") == "<p>===</p>\n"
+    assert both(b"[a]: /u\n---\n") == "<hr />\n"
+}
+
+test "a blank line ends an empty item but not its list" {
+    assert both(b"-\n\n- b\n") == "<ul>\n<li></li>\n<li>\n<p>b</p>\n</li>\n</ul>\n"
+    assert both(b"-\n\n  b\n") == "<ul>\n<li></li>\n</ul>\n<p>b</p>\n"
+}
+
+test "NUL, CR and CRLF" {
+    assert both(b"a\x00b\r\nc\rd") == "<p>a\u{fffd}b\nc\nd</p>\n"
+}
+
+test "the output does not depend on where the text falls in a 64-byte block" {
+    let src: [u8] = b"- *a* `b  \n  c`  \n  [d](/e) &amp; <f>\\*\n\n> # g\n> h\n"
+    let want = both(src)
+    let r = Renderer.new()
+    for n in 1u64..130 {
+        let shifted: Vec<u8> = std.Vec.filled(n, 10u8)
+        for c in src { shifted.push(c) }
+        assert std.text.from_utf8_lossy(r.html(shifted)) == want
+    }
+}
+
+test "many links to one long destination grow the output" {
+    let src = std.bytes.Bytes.new()
+    src.push_str("[a]: ")
+    for _ in 0u64..20_000 { src.push_byte('x') }
+    src.push_str("\n\n")
+    for _ in 0u64..50 { src.push_str("[a] ") }
+    let html = both(src.view_of())
+    assert html.len() == 50 * (20_000 + 16) + 49 + 8
+}
+
+test "a renderer keeps nothing from the document before" {
+    let r = Renderer.new()
+    let first = std.text.from_utf8_lossy(r.html(b"> - [a]\n\n[a]: /u\n```\nopen"))
+    assert first.contains("href")
+    assert std.text.from_utf8_lossy(r.html(b"[a]\n")) == "<p>[a]</p>\n"
+}
+
+test "deep nesting and long rows of openers stay linear" {
+    let r = Renderer.new()
+    let cases: Vec<str> = ["> ", "- ", "[", "*a **a ", "[ a_", "`` ` ", "<!--", "[a](b \"", "![", "a](b) "]
+    for part in cases {
+        let src = std.bytes.Bytes.new()
+        for _ in 0u64..20_000 { src.push_str(part) }
+        src.push_str("a")
+        assert r.html(src.view_of()).len() > 0
+    }
+}

@@ -1,0 +1,132 @@
+namespace core
+
+priv fn seed(rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(parent_dir(rel))?
+    std.sys.Fs.write("sandbox_notes/${rel}", std.bytes.of_str(text))?
+}
+
+test "1 read existing, missing, empty" {
+    provide { std.sys.MemFs } {
+        seed("a.md", "# Hi\n")?
+        seed("empty.md", "")?
+        assert vault_read("a.md")? == "# Hi\n"
+        assert vault_read("empty.md")? == ""
+        let e: Note = vault_load("empty.md")?
+        assert e.block_count() == 1u64 && e.check()
+        let r = try vault_read("nope.md")
+        assert r.err() is .Some(.NotFound)
+        let bad = try vault_read("../a.md")
+        assert bad.err() is .Some(.BadPath)
+    }
+}
+
+test "2 list returns .md files only, recursively, sorted" {
+    provide { std.sys.MemFs } {
+        seed("b.md", "b")?
+        seed("a.md", "a")?
+        seed("notes.txt", "x")?
+        seed("img.png", "x")?
+        seed("sub/c.md", "c")?
+        seed("sub/d.json", "x")?
+        seed(".md", "hidden")?
+        let l: Vec<str> = vault_list()?
+        assert l.len() == 3u64
+        assert l[0u64] == "a.md" && l[1u64] == "b.md" && l[2u64] == "sub/c.md"
+    }
+}
+
+test "3 create, edit, save, reload round-trip" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        let doc: str = "# T\u{e9}st \u{1f9ea}\n\n- a\n- b\n\n```rs\nlet x = 1\n\nlet y = 2\n```\n\n\npara\n"
+        let n: Note = vault_create("deep/new.md", doc.clone())?
+        assert !n.dirty && n.text == doc
+        let dup = try vault_create("deep/new.md", "x")
+        assert dup.err() is .Some(.Exists)
+        n.activate_block(n.block_count() - 1u64)
+        assert n.edit_active_block("para edited \u{e9}\n")
+        assert n.dirty
+        vault_save(mut n, "deep/new.md")?
+        assert !n.dirty
+        let back: Note = vault_load("deep/new.md")?
+        assert back.text == n.text
+        assert back.block_count() == n.block_count()
+        assert back.check()
+    }
+}
+
+test "6b vault refuses bad paths before touching disk" {
+    provide { std.sys.MemFs } {
+        seed("a.md", "keep")?
+        let n: Note = Note.new("x")
+        let r1 = try vault_save(mut n, "../evil.md")
+        assert r1.err() is .Some(.BadPath)
+        let r2 = try vault_create("/abs.md", "x")
+        assert r2.err() is .Some(.BadPath)
+        let r3 = try vault_create("a\\b.md", "x")
+        assert r3.err() is .Some(.BadPath)
+        assert vault_read("a.md")? == "keep"
+        assert !std.sys.Fs.exists("evil.md")?
+    }
+}
+
+test "7 dirty: clean, dirty, failed write stays dirty and file intact, success clears" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        seed("n.md", "old\n")?
+        let n: Note = vault_load("n.md")?
+        assert !n.dirty
+        n.activate_block(0u64)
+        assert n.edit_active_block("a much longer replacement body\n")
+        assert n.dirty
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 8u64 })
+        let r = try vault_save(mut n, "n.md")
+        assert r.err() is .Some(.Io)
+        assert n.dirty
+        assert std.sys.Fs.read_text("sandbox_notes/n.md")? == "old\n"
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 0u64 })
+        vault_save(mut n, "n.md")?
+        assert !n.dirty
+        assert std.sys.Fs.read_text("sandbox_notes/n.md")? == "a much longer replacement body\n"
+    }
+}
+
+test "6c symlinks escaping the vault are refused" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("outside")?
+        std.sys.Fs.write("outside/secret.md", std.bytes.of_str("secret"))?
+        seed("ok.md", "ok")?
+        std.sys.Fs.symlink("../outside/secret.md", "sandbox_notes/evil.md")?
+        std.sys.Fs.symlink("../outside", "sandbox_notes/evildir")?
+        let r1 = try vault_read("evil.md")
+        assert r1.err() is .Some(.Escape)
+        let r2 = try vault_read("evildir/secret.md")
+        assert r2.err() is .Some(.Escape)
+        let n: Note = Note.new("x")
+        let r3 = try vault_save(mut n, "evildir/new.md")
+        assert r3.err() is .Some(.Escape)
+        assert vault_read("ok.md")? == "ok"
+        let l: Vec<str> = vault_list()?
+        assert l.len() == 1u64 && l[0u64] == "ok.md"
+    }
+}
+
+test "vault_present: false without sandbox_notes/, true once it exists" {
+    provide { std.sys.MemFs } {
+        assert !vault_present()
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        assert vault_present()
+    }
+}
+
+test "list excludes AGENTS.md at any depth and case, keeps similar names" {
+    provide { std.sys.MemFs } {
+        seed("AGENTS.md", "x")?
+        seed("sub/agents.MD", "x")?
+        seed("sub/Agents.md", "x")?
+        seed("agents_notes.md", "keep")?
+        seed("sub/keep.md", "keep")?
+        let l: Vec<str> = vault_list()?
+        assert l.len() == 2u64
+        assert l[0u64] == "agents_notes.md" && l[1u64] == "sub/keep.md"
+    }
+}

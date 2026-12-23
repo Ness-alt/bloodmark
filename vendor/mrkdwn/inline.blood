@@ -1,0 +1,361 @@
+namespace mrkdwn
+
+/// The paragraph needs the full parser.
+priv const FULL: u64 = NONE
+/// `out` is too small for the links it takes.
+priv const GROW: u64 = NONE - 1
+
+/// A delimiter run in the output that may still open emphasis: `len` of its `orig` characters are
+/// left, from `at` on.
+@derive(Copy)
+priv struct Delim { at: u32, len: u8, orig: u8, ch: u8, both: bool }
+
+priv const NO_DELIM: Delim = Delim { at: 0, len: 0, orig: 0, ch: 0, both: false }
+
+/// Bit 0 when the character at `at` is whitespace, bit 1 when it is punctuation, as the flanking
+/// rules see them. `at` may be any byte of the character.
+@inline(always)
+priv fn flank(text: [u8], at: u64, lo: u64, hi: u64) -> u8 {
+    let k = CLASS[text[at].to_u64()]
+    if (k & C_HIGH) == 0 { k & 3 } else { flank_high(text, at, lo, hi) }
+}
+
+@overflow(wrap)
+priv fn flank_high(text: [u8], at: u64, lo: u64, hi: u64) -> u8 {
+    let i = at
+    while i > lo && at - i < 3 && (text[i] & 0xc0) == 0x80 { i -= 1 }
+    let (cp, n) = scalar(text, i, hi)
+    if n == 1 || i + n <= at { return 0 }
+    if cp == 0xa0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a) || cp == 0x202f || cp == 0x205f || cp == 0x3000 { return 1 }
+    let a: u64 = 0
+    let b: u64 = PUNCT_RANGES.len() / 2
+    while a < b {
+        let mid = (a + b) >> 1
+        if PUNCT_RANGES[mid * 2 + 1].to_u64() < cp { a = mid + 1 } else { b = mid }
+    }
+    if a * 2 < PUNCT_RANGES.len() && PUNCT_RANGES[a * 2].to_u64() <= cp { 2 } else { 0 }
+}
+
+/// Bit 0 when the run `text[q..e]` can open emphasis, bit 1 when it can close it.
+@inline(always) @overflow(wrap)
+priv fn run_role(text: [u8], q: u64, e: u64, a: u64, b: u64, c: u8) -> u8 {
+    let before: u8 = if q > a { flank(text, q - 1, a, b) } else { 1 }
+    let after: u8 = if e < b { flank(text, e, a, b) } else { 1 }
+    // A side blocks when it is blank, or is punctuation and the other side is a letter.
+    let left = (after & 1) == 0 && ((after & 2) == 0 || before != 0)
+    let right = (before & 1) == 0 && ((before & 2) == 0 || after != 0)
+    if c == '*' {
+        return (if left { 1u8 } else { 0u8 }) | (if right { 2u8 } else { 0u8 })
+    }
+    let open = left && (!right || (before & 2) != 0)
+    let close = right && (!left || (after & 2) != 0);
+    (if open { 1u8 } else { 0u8 }) | (if close { 2u8 } else { 0u8 })
+}
+
+/// The `]` that matches the `[` just before `from`: `FULL` when brackets nest, `b` when there is
+/// none.
+@overflow(wrap)
+priv fn close_bracket(text: [u8], m: [Mask], from: u64, b: u64, mut memo: [u64; 6]) -> u64 {
+    let at = from
+    while true {
+        at = next_special(m, at, b)
+        if at >= b { return b }
+        match text[at] {
+            ']' => return at,
+            '[' => return FULL,
+            '\\' => { at += if is(text[at + 1], C_PUNCT) { 2 } else { 1 } }
+            '`' => {
+                let n = tick_run(m, at)
+                let e = close_ticks(text, m, at + n, n, b)
+                at = if e < b { e + n } else { at + n }
+            }
+            '<' => {
+                let e = autolink(text, at, b) >> 1
+                if e == 0 { e = raw_html(text, at, b, mut memo) }
+                at = if e != 0 { e } else { at + 1 }
+            }
+            _ => { at += 1 }
+        }
+    }
+    b
+}
+
+/// The backtick run of exactly `n` at or after `from`, or `b` or more when there is none.
+@inline(always) @overflow(wrap)
+priv fn close_ticks(text: [u8], m: [Mask], from: u64, n: u64, b: u64) -> u64 {
+    let at = next_tick(m, from, b)
+    while at < b {
+        let r = tick_run(m, at)
+        if r == n { return at }
+        at = next_tick(m, at + r, b)
+    }
+    b
+}
+
+/// Writes a code span whose content is `text[from..to]`.
+@inline(always) @overflow(wrap)
+priv fn put_code(text: [u8], from: u64, to: u64, mut out: [u8], o0: u64) -> u64 {
+    let s = from
+    let e = to
+    let first = text[s]
+    if first == ' ' || first == '\n' || blank(text[e - 1]) {
+        // The last line's indentation is not part of the content.
+        let t = e
+        while t > s && blank(text[t - 1]) { t -= 1 }
+        if t < e && t > s && text[t - 1] == '\n' { e = t }
+        let last = text[e - 1]
+        if e - s >= 2 && (first == ' ' || first == '\n') && (last == ' ' || last == '\n') {
+            let i = s
+            while i < e && (text[i] == ' ' || text[i] == '\n') { i += 1 }
+            if i < e {
+                s += 1
+                e -= 1
+                if first == '\n' { s = skip_blanks(text, s) }
+            }
+        }
+    }
+    put(mut out, o0, T_CODE)
+    let o = escape_code(text, s, e, mut out, o0 + T_CODE_LEN)
+    put(mut out, o, T_CODE_END)
+    o + T_CODE_END_LEN
+}
+
+/// Writes the autolink `text[q..end]`.
+@overflow(wrap)
+priv fn put_autolink(text: [u8], q: u64, end: u64, mail: bool, mut out: [u8], o0: u64) -> u64 {
+    put(mut out, o0, T_A)
+    let o = o0 + T_A_LEN
+    if mail {
+        put(mut out, o, T_MAILTO)
+        o += T_MAILTO_LEN
+    }
+    // Backslashes and entities mean nothing in an autolink.
+    for i in q + 1..end - 1 { o = put_href_byte(text[i], mut out, o) }
+    std.bytes.store_u16_le_slice(mut out, o, 0x3e22)
+    o = escape(text, q + 1, end - 1, mut out, o + 2)
+    put(mut out, o, T_A_END)
+    o + T_A_END_LEN
+}
+
+/// What a line's end becomes: a hard break after two spaces or more, and no blanks around it.
+/// `floor` is how far back in the text they can be. Returns where the output goes on.
+@inline(always) @overflow(wrap)
+priv fn put_break(text: [u8], q: u64, floor: u64, mut out: [u8], o0: u64) -> u64 {
+    let t = q
+    while t > floor && text[t - 1] == ' ' { t -= 1 }
+    let o = o0 - (q - t)
+    if q - t >= 2 {
+        put(mut out, o, T_BR)
+        return o + T_BR_LEN
+    }
+    out[o] = '\n'
+    o + 1
+}
+
+/// Renders the inlines of `text[a..b0]` to `out` from `o0` on, in one pass and with no tree.
+///
+/// Text is copied 64 bytes at a time while the next special byte is found. A run that may open
+/// emphasis is written as it is and remembered; its closer inserts the tag, moving the text
+/// between them. That is exact as long as no bracket is open, so a link's extent is settled
+/// before its text is rendered. Nested brackets and deep emphasis return `FULL`.
+@overflow(wrap)
+priv fn inlines(text: [u8], m: [Mask], a: u64, b0: u64, mut out: [u8], o0: u64, mut refs: Refs) -> u64 {
+    let stack: [Delim; 16] = [NO_DELIM; 16]
+    let depth: u64 = 0
+    let memo = NO_MEMO
+    // While a link's text is rendered: where it ends, where to go on after the link, and the
+    // delimiters that were there before it.
+    let b = b0
+    let after: u64 = 0
+    let base: u64 = 0
+    let pos = a
+    // The end of the last construct. Text before it is spoken for.
+    let floor = a
+    let o = o0
+    while true {
+        let k = pos >> 6
+        let s = pos & 63
+        let w = (m[k].sp >> s) | ((m[k + 1].sp << 1) << (63 - s))
+        std.simd.u8x64.store(std.simd.u8x64.load(text, pos), mut out, o)
+        let q = pos + w.trailing_zeros()
+        if q >= b {
+            o += b - pos
+            if after == 0 { return o }
+            put(mut out, o, T_A_END)
+            o += T_A_END_LEN
+            pos = after
+            floor = after
+            after = 0
+            b = b0
+            depth = base
+            base = 0
+            continue
+        }
+        o += q - pos
+        pos = q
+        if w == 0 { continue }
+        let c = text[q]
+        match c {
+            '"' | '>' => {
+                o = put_escape(mut out, o, c)
+                pos = q + 1
+            }
+            '`' => {
+                let n = tick_run(m, q)
+                let e = close_ticks(text, m, q + n, n, b0)
+                if e < b0 {
+                    o = put_code(text, q + n, e, mut out, o)
+                    pos = e + n
+                } else {
+                    if b0 - q > 512 { return FULL }
+                    o = copy(text, q, q + n, mut out, o)
+                    pos = q + n
+                }
+            }
+            '*' | '_' => {
+                let n: u64 = 1
+                while text[q + n] == c { n += 1 }
+                pos = q + n
+                let role = run_role(text, q, pos, a, b0, c)
+                if n > 255 { return FULL }
+                let left = n
+                if (role & 2) != 0 {
+                    let i = depth
+                    while left > 0 && i > base {
+                        i -= 1
+                        let d = stack[i]
+                        if d.ch != c { continue }
+                        let orig = d.orig.to_u64()
+                        if (d.both || role == 3) && (orig + n) % 3 == 0 && n % 3 != 0 { continue }
+                        let strong = d.len >= 2 && left >= 2
+                        let use: u64 = if strong { 2 } else { 1 }
+                        let at = o0 + d.at.to_u64() + d.len.to_u64() - use
+                        let grow: u64 = if strong { 6 } else { 3 }
+                        shift(mut out, at + use, o, grow)
+                        o += grow
+                        if strong {
+                            std.bytes.store_u64_le_slice(mut out, at, 0x3e67_6e6f_7274_733c)
+                            put(mut out, o, T_STRONG_END)
+                            o += T_STRONG_END_LEN
+                        } else {
+                            std.bytes.store_u32_le_slice(mut out, at, 0x3e6d_653c)
+                            put(mut out, o, T_EM_END)
+                            o += T_EM_END_LEN
+                        }
+                        left -= use
+                        depth = i
+                        if d.len.to_u64() > use {
+                            stack[i].len = d.len - use.to_u8()
+                            // The same opener may match again.
+                            depth = i + 1
+                            i += 1
+                        }
+                    }
+                }
+                if left > 0 {
+                    if (role & 1) != 0 {
+                        if depth == 16 { return FULL }
+                        stack[depth] = Delim { at: (o - o0).to_u32(), len: left.to_u8(), orig: n.to_u8(), ch: c, both: role == 3 }
+                        depth += 1
+                    }
+                    o = copy(text, q, q + left, mut out, o)
+                }
+            }
+            '<' => {
+                let link = autolink(text, q, b0)
+                if link != 0 {
+                    pos = link >> 1
+                    o = put_autolink(text, q, pos, (link & 1) != 0, mut out, o)
+                } else {
+                    let e = raw_html(text, q, b0, mut memo)
+                    if e != 0 {
+                        o = copy_lines(text, q, e, mut out, o)
+                        pos = e
+                    } else {
+                        o = put_escape(mut out, o, c)
+                        pos = q + 1
+                    }
+                }
+            }
+            '&' => {
+                let e = entity(text, q, b)
+                if e.len != 0 {
+                    o = put_entity(e, mut out, o)
+                    pos = q + e.len
+                } else {
+                    o = put_escape(mut out, o, c)
+                    pos = q + 1
+                }
+            }
+            '\\' => {
+                let d = text[q + 1]
+                pos = q + 1
+                if pos < b && d == '\n' {
+                    put(mut out, o, T_BR)
+                    o += T_BR_LEN
+                    pos = skip_blanks(text, q + 2)
+                } else if pos < b && is(d, C_PUNCT) {
+                    pos = q + 2
+                    if d == '<' || d == '>' || d == '&' || d == '"' {
+                        o = put_escape(mut out, o, d)
+                    } else {
+                        out[o] = d
+                        o += 1
+                    }
+                } else {
+                    o += 1
+                }
+            }
+            '\n' => {
+                o = put_break(text, q, floor, mut out, o)
+                pos = skip_blanks(text, q + 1)
+            }
+            '[' => {
+                let image = q > floor && text[q - 1] == '!'
+                let e = close_bracket(text, m, q + 1, b0, mut memo)
+                if e == FULL { return FULL }
+                pos = q + 1
+                let t = if e < b0 { link_target(text, e + 1, q + 1, e, true, b0, mut refs, mut memo) } else { NO_TARGET }
+                if t.ref != NONE && o + target_size(refs, t) + (b0 - q) * 12 + 512 > out.len() { return GROW }
+                if t.tail.end == NONE {
+                    o += 1
+                } else if image {
+                    // Only plain text fits in an attribute as it is.
+                    let i = next_special(m, q + 1, e)
+                    while i < e {
+                        if text[i] != '"' && text[i] != '>' { return FULL }
+                        i = next_special(m, i + 1, e)
+                    }
+                    o -= 1
+                    put(mut out, o, T_IMG)
+                    o += T_IMG_LEN
+                    o = put_target(text, refs, t, mut out, o)
+                    put(mut out, o, T_ALT)
+                    o = escape(text, q + 1, e, mut out, o + T_ALT_LEN)
+                    out[o] = '"'
+                    o += 1
+                    o = put_target_title(text, refs, t, mut out, o)
+                    put(mut out, o, T_VOID)
+                    o += T_VOID_LEN
+                    pos = t.tail.end
+                } else {
+                    put(mut out, o, T_A)
+                    o += T_A_LEN
+                    o = put_target(text, refs, t, mut out, o)
+                    out[o] = '"'
+                    o += 1
+                    o = put_target_title(text, refs, t, mut out, o)
+                    out[o] = '>'
+                    o += 1
+                    after = t.tail.end
+                    b = e
+                    base = depth
+                }
+            }
+            // A `]` with no opener.
+            _ => { o += 1; pos = q + 1 }
+        }
+        floor = pos
+    }
+    o
+}

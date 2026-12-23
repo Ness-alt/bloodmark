@@ -1,0 +1,379 @@
+namespace mrkdwn
+
+@derive(Copy, Eq)
+priv enum Tok {
+    /// `text[a..b]`, escaped.
+    Text
+    Code
+    Html
+    /// A line ending, and one with a hard break.
+    Soft
+    Hard
+    /// The character reference at `a`, all of it before `b`.
+    Ref
+    /// A delimiter run. `b` of its characters are left; `opens` and `closes` head its tags.
+    Run
+    Auto
+    /// `[` or `![`, until its bracket closes a link.
+    Bracket
+    Link
+    EndLink
+    Image
+    EndImage
+}
+
+@derive(Copy)
+priv struct Token { kind: Tok, a: u64 = 0, b: u64 = 0, opens: u64 = 0, closes: u64 = 0, last: u64 = 0 }
+
+/// One emphasis tag of a run, linked to the next. Index 0 ends a chain.
+@derive(Copy)
+priv struct Tag { strong: bool, next: u64 }
+
+@derive(Copy)
+priv struct Run { token: u64, orig: u64, left: u64, ch: u8, role: u8 }
+
+@derive(Copy)
+priv struct Open {
+    token: u64
+    /// Where the text after the bracket starts.
+    label: u64
+    /// The runs that were there before it.
+    runs: u64
+    image: bool
+    active: bool
+    /// Whether another bracket opened after it.
+    after: bool
+}
+
+/// The full inline parser's working memory.
+priv struct Full {
+    tokens: Vec<Token>
+    tags: Vec<Tag>
+    runs: Vec<Run>
+    opens: Vec<Open>
+    targets: Vec<Target>
+    /// The runs that can still open emphasis, innermost last.
+    live: Vec<u64>
+    /// The last backtick run seen of each length, once a search has failed.
+    ticks: Vec<u64>
+}
+
+priv fn full_new() -> Full {
+    Full { tokens: [], tags: [], runs: [], opens: [], targets: [], live: [], ticks: [] }
+}
+
+priv fn add_text(mut f: Full, from: u64, to: u64) {
+    if to > from { f.tokens.push(Token { kind: .Text, a: from, b: to }) }
+}
+
+/// Matches the runs from index `from` on, as the spec's "process emphasis" does, and drops them.
+///
+/// `live` is a stack, so a match drops what lies between. `below[key]` is the height under which
+/// no opener fits that kind of closer, which keeps a long row of misfits linear.
+@overflow(wrap)
+priv fn match_runs(mut f: Full, from: u64) {
+    if f.runs.len() <= from { return }
+    f.live.clear()
+    let below: [u64; 12] = [0; 12]
+    for i in from..f.runs.len() {
+        let c = f.runs[i]
+        if (c.role & 2) != 0 {
+            let key = (if c.ch == '_' { 6u64 } else { 0u64 }) + (if c.role == 3 { 3u64 } else { 0u64 }) + c.orig % 3
+            while c.left > 0 {
+                let j = f.live.len()
+                let found = false
+                while j > below[key] {
+                    j -= 1
+                    let d = f.runs[f.live[j]]
+                    if d.ch == c.ch && !((d.role == 3 || c.role == 3) && (d.orig + c.orig) % 3 == 0 && c.orig % 3 != 0) {
+                        found = true
+                        break
+                    }
+                }
+                if !found {
+                    below[key] = f.live.len()
+                    break
+                }
+                let at = f.live[j]
+                let d = f.runs[at]
+                let strong = d.left >= 2 && c.left >= 2
+                let use: u64 = if strong { 2 } else { 1 }
+                f.live.truncate(j + 1)
+                d.left -= use
+                c.left -= use
+                f.runs[at] = d
+                // The opener's tags read outermost first, the closer's innermost first.
+                f.tags.push(Tag { strong, next: f.tokens[d.token].opens })
+                f.tokens[d.token].opens = f.tags.len() - 1
+                f.tokens[d.token].b = d.left
+                f.tags.push(Tag { strong, next: 0 })
+                let tag = f.tags.len() - 1
+                let last = f.tokens[c.token].last
+                if last == 0 { f.tokens[c.token].closes = tag } else { f.tags[last].next = tag }
+                f.tokens[c.token].last = tag
+                f.tokens[c.token].b = c.left
+                if d.left == 0 { f.live.truncate(j) }
+                let height = f.live.len()
+                for x in 0u64..12 { if below[x] > height { below[x] = height } }
+            }
+            f.runs[i] = c
+        }
+        if c.left > 0 && (c.role & 1) != 0 { f.live.push(i) }
+    }
+    f.runs.truncate(from)
+}
+
+/// Splits the inlines of `text[a..b]` into tokens and settles every link and emphasis.
+@overflow(wrap)
+priv fn tokenize(text: [u8], m: [Mask], a: u64, b: u64, mut refs: Refs, mut f: Full) {
+    f.tokens.clear()
+    f.tags.clear()
+    f.tags.push(Tag { strong: false, next: 0 })
+    f.runs.clear()
+    f.opens.clear()
+    f.targets.clear()
+    f.ticks.clear()
+    let scanned = false
+    let memo = NO_MEMO
+    let pos = a
+    // Where the text not yet in a token starts.
+    let from = a
+    // The end of the last escape: a `!` before it opens no image.
+    let floor = a
+    while true {
+        let q = next_special(m, pos, b)
+        if q >= b { break }
+        let c = text[q]
+        pos = q + 1
+        match c {
+            '\\' => {
+                let d = text[q + 1]
+                if q + 1 < b && d == '\n' {
+                    add_text(mut f, from, q)
+                    f.tokens.push(Token { kind: .Hard })
+                    pos = skip_blanks(text, q + 2)
+                    from = pos
+                } else if q + 1 < b && is(d, C_PUNCT) {
+                    add_text(mut f, from, q)
+                    from = q + 1
+                    pos = q + 2
+                    floor = pos
+                }
+            }
+            '\n' => {
+                let t = q
+                while t > from && text[t - 1] == ' ' { t -= 1 }
+                add_text(mut f, from, t)
+                f.tokens.push(Token { kind: if q - t >= 2 { .Hard } else { .Soft } })
+                pos = skip_blanks(text, q + 1)
+                from = pos
+            }
+            '`' => {
+                let n = tick_run(m, q)
+                pos = q + n
+                if scanned && (n >= f.ticks.len() || f.ticks[n] <= q) { continue }
+                let e = next_tick(m, pos, b)
+                let found = false
+                while e < b {
+                    let r = tick_run(m, e)
+                    if r == n { found = true; break }
+                    if !scanned {
+                        for _ in f.ticks.len()..r + 1 { f.ticks.push(0) }
+                        f.ticks[r] = e
+                    }
+                    e = next_tick(m, e + r, b)
+                }
+                if found {
+                    add_text(mut f, from, q)
+                    f.tokens.push(Token { kind: .Code, a: q + n, b: e })
+                    pos = e + n
+                    from = pos
+                } else {
+                    scanned = true
+                }
+            }
+            '*' | '_' => {
+                let n: u64 = 1
+                while text[q + n] == c { n += 1 }
+                pos = q + n
+                let role = run_role(text, q, pos, a, b, c)
+                if role != 0 {
+                    add_text(mut f, from, q)
+                    f.runs.push(Run { token: f.tokens.len(), orig: n, left: n, ch: c, role })
+                    f.tokens.push(Token { kind: .Run, a: q, b: n })
+                    from = pos
+                }
+            }
+            '<' => {
+                let link = autolink(text, q, b)
+                let e = if link != 0 { link >> 1 } else { raw_html(text, q, b, mut memo) }
+                if e != 0 {
+                    add_text(mut f, from, q)
+                    f.tokens.push(Token { kind: if link != 0 { .Auto } else { .Html }, a: q, b: e, last: link & 1 })
+                    pos = e
+                    from = e
+                }
+            }
+            '&' => {
+                let e = entity(text, q, b)
+                if e.len != 0 {
+                    add_text(mut f, from, q)
+                    pos = q + e.len
+                    from = pos
+                    f.tokens.push(Token { kind: .Ref, a: q, b: pos })
+                }
+            }
+            '[' => {
+                let image = q > from && q > floor && text[q - 1] == '!'
+                let start = if image { q - 1 } else { q }
+                add_text(mut f, from, start)
+                let count = f.opens.len()
+                if count > 0 { f.opens[count - 1].after = true }
+                f.opens.push(Open { token: f.tokens.len(), label: q + 1, runs: f.runs.len(), image, active: true, after: false })
+                f.tokens.push(Token { kind: .Bracket, a: start, b: q + 1 })
+                from = pos
+            }
+            ']' => {
+                let count = f.opens.len()
+                if count == 0 { continue }
+                let open = f.opens[count - 1]
+                f.opens.truncate(count - 1)
+                if !open.active { continue }
+                let t = link_target(text, pos, open.label, q, !open.after, b, mut refs, mut memo)
+                if t.tail.end == NONE { continue }
+                add_text(mut f, from, q)
+                pos = t.tail.end
+                from = pos
+                f.tokens[open.token] = Token { kind: if open.image { .Image } else { .Link }, a: f.targets.len() }
+                f.tokens.push(Token { kind: if open.image { .EndImage } else { .EndLink }, a: f.targets.len() })
+                f.targets.push(t)
+                match_runs(mut f, open.runs)
+                if !open.image {
+                    // A link holds no other link.
+                    for i in 0..f.opens.len() { if !f.opens[i].image { f.opens[i].active = false } }
+                }
+            }
+            _ => {}
+        }
+    }
+    add_text(mut f, from, b)
+    match_runs(mut f, 0)
+}
+
+/// Writes the tokens to `out` from `o0` on, growing it as links need, and returns the end.
+@overflow(wrap)
+priv fn put_tokens(text: [u8], refs: Refs, f: Full, mut out: Vec<u8>, o0: u64) -> u64 {
+    let o = o0
+    // How many images enclose the token. Their text goes into an attribute, without tags.
+    let plain: u64 = 0
+    for i in 0..f.tokens.len() {
+        let t = f.tokens[i]
+        ensure(mut out, o + (if t.b > t.a { t.b - t.a } else { t.b }) * 12 + 512)
+        match t.kind {
+            .Text | .Bracket => {
+                // A line ending within the text is a soft break with nothing to trim.
+                o = escape(text, t.a, t.b, mut out, o)
+            }
+            .Code => {
+                if plain == 0 {
+                    o = put_code(text, t.a, t.b, mut out, o)
+                } else {
+                    // The tags are of fixed length: write the span and take them off.
+                    let e = put_code(text, t.a, t.b, mut out, o)
+                    let n = e - T_CODE_END_LEN - o - T_CODE_LEN
+                    for j in 0u64..n { out[o + j] = out[o + T_CODE_LEN + j] }
+                    o += n
+                }
+            }
+            .Html => {
+                if plain == 0 { o = copy_lines(text, t.a, t.b, mut out, o) } else {
+                    let at = t.a
+                    while at < t.b {
+                        let c = text[at]
+                        at += 1
+                        if c == '<' || c == '>' || c == '&' || c == '"' { o = put_escape(mut out, o, c) } else {
+                            out[o] = c
+                            o += 1
+                            if c == '\n' { at = skip_blanks(text, at) }
+                        }
+                    }
+                }
+            }
+            .Soft | .Hard => {
+                if t.kind == .Hard && plain == 0 {
+                    put(mut out, o, T_BR)
+                    o += T_BR_LEN
+                } else {
+                    out[o] = '\n'
+                    o += 1
+                }
+            }
+            .Ref => { o = put_entity(entity(text, t.a, t.b), mut out, o) }
+            .Run => {
+                let tag = t.closes
+                while tag != 0 {
+                    ensure(mut out, o + 64)
+                    let g = f.tags[tag]
+                    if plain == 0 {
+                        put(mut out, o, if g.strong { T_STRONG_END } else { T_EM_END })
+                        o += if g.strong { T_STRONG_END_LEN } else { T_EM_END_LEN }
+                    }
+                    tag = g.next
+                }
+                ensure(mut out, o + t.b + 128)
+                for _ in 0u64..t.b { out[o] = text[t.a]; o += 1 }
+                tag = t.opens
+                while tag != 0 {
+                    ensure(mut out, o + 64)
+                    let g = f.tags[tag]
+                    if plain == 0 {
+                        put(mut out, o, if g.strong { T_STRONG } else { T_EM })
+                        o += if g.strong { T_STRONG_LEN } else { T_EM_LEN }
+                    }
+                    tag = g.next
+                }
+            }
+            .Auto => {
+                o = if plain == 0 { put_autolink(text, t.a, t.b, t.last != 0, mut out, o) } else { escape(text, t.a + 1, t.b - 1, mut out, o) }
+            }
+            .Link | .Image => {
+                let g = f.targets[t.a]
+                let image = t.kind == .Image
+                if plain == 0 {
+                    ensure(mut out, o + target_size(refs, g) + 512)
+                    put(mut out, o, if image { T_IMG } else { T_A })
+                    o += if image { T_IMG_LEN } else { T_A_LEN }
+                    o = put_target(text, refs, g, mut out, o)
+                    if image {
+                        put(mut out, o, T_ALT)
+                        o += T_ALT_LEN
+                    } else {
+                        out[o] = '"'
+                        o = put_target_title(text, refs, g, mut out, o + 1)
+                        out[o] = '>'
+                        o += 1
+                    }
+                }
+                if image { plain += 1 }
+            }
+            .EndLink => {
+                if plain == 0 {
+                    put(mut out, o, T_A_END)
+                    o += T_A_END_LEN
+                }
+            }
+            .EndImage => {
+                plain -= 1
+                if plain == 0 {
+                    let g = f.targets[t.a]
+                    ensure(mut out, o + target_size(refs, g) + 512)
+                    out[o] = '"'
+                    o = put_target_title(text, refs, g, mut out, o + 1)
+                    put(mut out, o, T_VOID)
+                    o += T_VOID_LEN
+                }
+            }
+        }
+    }
+    o
+}

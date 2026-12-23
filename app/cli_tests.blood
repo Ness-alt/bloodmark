@@ -1,0 +1,67 @@
+namespace app
+
+test "CL READY and ERROR line formats" {
+    assert ready_line("rock_world/minerals/almandine.md", 1234567u64, 12u64) == "BLOODMARK_READY note=rock_world/minerals/almandine.md load_ms=1.2 blocks=12"
+    assert error_line("../escape.md", "traversal") == "BLOODMARK_ERROR open=../escape.md reason=traversal"
+    assert error_line("a b\nc.md", "x") == "BLOODMARK_ERROR open=a_b_c.md reason=x"
+    assert fatal_line() == "BLOODMARK_ERROR fatal=no_sandbox"
+}
+
+test "CL parse_open ignores unknown args incl. the ui host's --headless-render and --frames" {
+    assert parse_open(["bloodmark"]) is .None
+    assert parse_open(["bloodmark", "--open", "a/b.md"]) == .Some("a/b.md")
+    assert parse_open(["bloodmark", "--headless-render", "o.png", "--frames", "3", "--open", "a.md"]) == .Some("a.md")
+    assert parse_open(["bloodmark", "--open=x.md", "--frames", "3"]) == .Some("x.md")
+    assert parse_open(["bloodmark", "--open"]) == .Some("")
+}
+
+test "CL --open valid note: opened through do_open, one READY record with block count" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes/rock_world")?
+        std.sys.Fs.write("sandbox_notes/rock_world/a.md", std.bytes.of_str("# A\n\ntext\n"))?
+        let s = init_state()
+        assert s.out.len() == 0u64
+        cli_open(mut s, "rock_world/a.md")
+        assert s.has_note && s.cur == "rock_world/a.md"
+        assert s.out.len() == 1u64
+        assert s.out[0u64].starts_with("BLOODMARK_READY note=rock_world/a.md load_ms=")
+        assert s.out[0u64].ends_with(" blocks=2")
+        assert s.hist.len() == 1u64
+    }
+}
+
+test "CL --open invalid path or failed open: no note, status error, ERROR record" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        let s = init_state()
+        cli_open(mut s, "../escape.md")
+        assert !s.has_note && s.status.starts_with("open failed")
+        assert s.out[0u64] == "BLOODMARK_ERROR open=../escape.md reason=traversal"
+        cli_open(mut s, "/etc/passwd.md")
+        assert s.out[1u64] == "BLOODMARK_ERROR open=/etc/passwd.md reason=absolute"
+        cli_open(mut s, "nope.md")
+        assert !s.has_note
+        assert s.out[2u64] == "BLOODMARK_ERROR open=nope.md reason=not_found"
+        assert s.out.len() == 3u64
+    }
+}
+
+test "CL missing sandbox_notes queues the fatal record" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = init_state()
+        assert s.fatal.len() > 0u64
+        assert s.out.len() == 1u64 && s.out[0u64] == "BLOODMARK_ERROR fatal=no_sandbox"
+        cli_open(mut s, "a.md")
+        assert s.out.len() == 1u64
+    }
+}
+
+test "CL every interactive open queues exactly one READY record" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("# A\n"))?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        assert s.out.len() == 1u64 && s.out[0u64].starts_with("BLOODMARK_READY note=a.md ")
+    }
+}

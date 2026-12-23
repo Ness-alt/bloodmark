@@ -1,0 +1,11 @@
+namespace core
+
+test "stats: word_count and read_minutes" {
+    assert word_count("") == 0u64
+    assert word_count("  \n\t ") == 0u64
+    assert word_count("one") == 1u64
+    assert word_count("a b\tc\r\nd  e\n") == 5u64
+    assert word_count("caf\u{e9} na\u{ef}ve") == 2u64
+    assert read_minutes(0u64) == 0u64 && read_minutes(1u64) == 1u64
+    assert read_minutes(200u64) == 1u64 && read_minutes(201u64) == 2u64
+}

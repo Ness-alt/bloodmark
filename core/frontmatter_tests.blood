@@ -1,0 +1,122 @@
+namespace core
+
+priv fn fm_ok(n: Note) -> bool { n.check() && n.joined() == n.text }
+
+test "F1 frontmatter round-trips byte-exactly with a body" {
+    let src: str = "---\ntitle: x\ntags: [a]\n---\n# H\n\npara\n"
+    let n: Note = Note.new(src.clone())
+    assert fm_ok(n)
+    assert n.block_count() == 3u64
+    assert n.spans[0u64].kind == BlockKind.Frontmatter && n.spans[0u64].level == 0u8
+    assert n.spans[0u64].start == 0u64 && n.spans[0u64].end == 27u64
+    assert n.spans[0u64].body_end == 26u64
+    assert n.spans[1u64].kind == BlockKind.Heading && n.spans[1u64].start == 27u64
+    assert n.spans[2u64].kind == BlockKind.Paragraph
+    assert n.joined() == src
+    assert n.block_body(0u64) == "---\ntitle: x\ntags: [a]\n---"
+    for i in 0u64..n.block_count() { assert n.activate_block(i); n.deactivate_block() }
+    assert n.text == src && !n.dirty && fm_ok(n)
+    let d: Note = Note.new("---\na: 1\n...\nbody")
+    assert fm_ok(d) && d.spans[0u64].kind == BlockKind.Frontmatter && d.spans[0u64].end == 13u64
+    let only: Note = Note.new("---\na: 1\n---\n")
+    assert fm_ok(only) && only.block_count() == 1u64
+}
+
+test "F2 unterminated frontmatter is parsed normally" {
+    let n: Note = Note.new("---\ntitle: x\n\n# H\n")
+    assert fm_ok(n)
+    assert n.spans[0u64].kind != BlockKind.Frontmatter
+    assert frontmatter_len("---\ntitle: x\n") == 0u64
+    assert frontmatter_len("---") == 0u64
+    assert frontmatter_len("---\n--- \n") == 0u64
+    assert frontmatter_len("----\na\n---\n") == 0u64
+}
+
+test "F3 CRLF frontmatter" {
+    let src: str = "---\r\ntitle: x\r\n---\r\n# H\r\n"
+    let n: Note = Note.new(src.clone())
+    assert fm_ok(n)
+    assert n.spans[0u64].kind == BlockKind.Frontmatter && n.spans[0u64].end == 20u64
+    assert n.spans[1u64].kind == BlockKind.Heading && n.spans[1u64].start == 20u64
+    assert n.joined() == src
+}
+
+test "F4 --- not at byte 0 is not frontmatter" {
+    let a: Note = Note.new("\n---\na: 1\n---\nx\n")
+    assert fm_ok(a)
+    for i in 0u64..a.block_count() { assert a.spans[i].kind != BlockKind.Frontmatter }
+    let b: Note = Note.new("# H\n\n---\na: 1\n---\n")
+    assert fm_ok(b)
+    for i in 0u64..b.block_count() { assert b.spans[i].kind != BlockKind.Frontmatter }
+    assert frontmatter_len(" ---\na\n---\n") == 0u64
+}
+
+test "F5 merge_with_prev_block after frontmatter keeps bytes exact" {
+    let src: str = "---\na: 1\n---\nfirst\n\nsecond\n"
+    let n: Note = Note.new(src.clone())
+    assert n.block_count() == 3u64
+    assert n.activate_block(1u64)
+    let _m: bool = n.merge_with_prev_block()
+    assert fm_ok(n)
+    let m: Note = Note.new(src.clone())
+    assert m.activate_block(2u64)
+    assert m.merge_with_prev_block()
+    assert fm_ok(m) && m.text == "---\na: 1\n---\nfirst\nsecond\n"
+    assert m.undo_edit()
+    assert m.text == src && fm_ok(m)
+    let f: Note = Note.new("---\na: 1\n---\n\npara\n")
+    assert f.activate_block(1u64)
+    let before: str = f.text.clone()
+    let merged: bool = f.merge_with_prev_block()
+    assert fm_ok(f)
+    if merged { assert f.undo_edit() && f.text == before }
+}
+
+priv fn pre(k: u64) -> str {
+    match k {
+        0u64 => "---\na: 1\n---\n",
+        1u64 => "---\r\nb: 2\r\n...\r\n",
+        2u64 => "---\nx\n",
+        3u64 => "---\n---\n",
+        4u64 => "---",
+        5u64 => "\n---\nz\n---\n",
+        _ => "",
+    }
+}
+
+priv fn tail(k: u64) -> str {
+    match k {
+        0u64 => "# h\n",
+        1u64 => "para\n",
+        2u64 => "\n",
+        3u64 => "- x\n",
+        4u64 => "---\n",
+        5u64 => "\u{e9} tail",
+        _ => "> q\r\n",
+    }
+}
+
+test "F6 property: random frontmatter prefixes keep the tiling invariant" {
+    verify.property(seed: 21, trials: 150) { mut t =>
+        let s: str = pre(t.pick(7u64))
+        let k: u64 = t.pick(6u64)
+        for _ in 0u64..k { s.push(tail(t.pick(7u64))) }
+        let n: Note = Note.new(s.clone())
+        let ok: bool = n.check() && n.joined() == s
+        let fm: u64 = frontmatter_len(s)
+        let first_ok: bool = if fm > 0u64 { n.spans[0u64].kind == BlockKind.Frontmatter && n.spans[0u64].end == fm } else { n.spans[0u64].kind != BlockKind.Frontmatter }
+        let toggled: bool = true
+        for i in 0u64..n.block_count() {
+            if !n.activate_block(i) { toggled = false }
+            n.deactivate_block()
+            if !n.check() { toggled = false }
+        }
+        let merged: bool = true
+        if n.block_count() > 1u64 {
+            n.activate_block(n.block_count() - 1u64)
+            n.merge_with_prev_block()
+            merged = n.check() && n.joined() == n.text
+        }
+        ok && first_ok && toggled && merged
+    }
+}

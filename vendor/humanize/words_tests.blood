@@ -1,0 +1,31 @@
+/// Tests for `plural` and `list`.
+namespace humanize.tests
+
+test "plural adds an s unless there is exactly one" {
+    assert humanize.plural(0, "file") == "0 files"
+    assert humanize.plural(1, "file") == "1 file"
+    assert humanize.plural(2, "file") == "2 files"
+    assert humanize.plural(1_234, "file") == "1,234 files"
+}
+
+test "plural_with takes an irregular plural" {
+    assert humanize.plural_with(0, "child", "children") == "0 children"
+    assert humanize.plural_with(1, "child", "children") == "1 child"
+    assert humanize.plural_with(5_000, "entry", "entries") == "5,000 entries"
+}
+
+test "list joins items the way a sentence does" {
+    assert humanize.list([]) == ""
+    assert humanize.list(["Ada"]) == "Ada"
+    assert humanize.list(["Ada", "Bo"]) == "Ada and Bo"
+    assert humanize.list(["Ada", "Bo", "Cam"]) == "Ada, Bo and Cam"
+    assert humanize.list(["Ada", "Bo", "Cam", "Dee"]) == "Ada, Bo, Cam and Dee"
+}
+
+test "list_with changes the last word and the final comma" {
+    let oxford = humanize.ListOptions { final_comma: true }
+    assert humanize.list_with(["Ada", "Bo"], oxford) == "Ada and Bo"
+    assert humanize.list_with(["Ada", "Bo", "Cam"], oxford) == "Ada, Bo, and Cam"
+    let either = humanize.ListOptions { word: "or" }
+    assert humanize.list_with(["tea", "coffee", "water"], either) == "tea, coffee or water"
+}

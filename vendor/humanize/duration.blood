@@ -1,0 +1,145 @@
+/// Spans of time: `2 hours, 5 minutes`, `2h 5m`, and reading them back.
+namespace humanize
+
+/// A unit of exact length. Months and years vary, so durations stop at days.
+@derive(Copy, Eq, Show)
+pub enum TimeUnit { Day, Hour, Minute, Second, Millisecond, Microsecond, Nanosecond }
+
+/// Choices for [[duration_with]].
+@derive(Copy, Eq, Show)
+pub struct DurationOptions {
+    /// `2 hours, 5 minutes` or `2h 5m`.
+    pub style: Style = .Long
+    /// The most units to show, counting only units that aren't zero. All seven are exact.
+    pub max_units: u8 = 2
+    /// Leaves out units smaller than this one.
+    pub smallest: TimeUnit = .Nanosecond
+}
+
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const DAY_NS: u64 = 86_400 * SECOND_NS
+
+// One entry per `TimeUnit`, in the same order.
+priv const UNIT_NS: [u64; 7] = [DAY_NS, 3_600 * SECOND_NS, 60 * SECOND_NS, SECOND_NS, 1_000_000, 1_000, 1]
+priv const UNIT_NAMES: [str; 7] = ["day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"]
+priv const UNIT_LETTERS: [str; 7] = ["d", "h", "m", "s", "ms", "µs", "ns"]
+
+/// The two largest units of `d`: `2 hours, 5 minutes`. A negative duration starts with one minus
+/// sign, and no time at all is `0 seconds`.
+pub fn duration(d: std.time.Duration) -> str { duration_with(d, DurationOptions {}) }
+
+/// [[duration]] with a choice of style and precision.
+///
+/// With `smallest: .Second`, 59.9 seconds is truncated to `59 seconds`. The default shows
+/// `59 seconds, 900 milliseconds`. For an exact round trip through [[parse_duration]], set
+/// `max_units: 7` and keep `smallest: .Nanosecond`.
+pub fn duration_with(d: std.time.Duration, options: DurationOptions) -> str requires options.max_units >= 1 {
+    let rest = magnitude(d.ns)
+    let last = unit_index(options.smallest)
+    let out = sign(d.ns < 0)
+    let shown: u8 = 0
+    for i in 0..=last {
+        let count = rest / UNIT_NS[i]
+        rest = rest % UNIT_NS[i]
+        if count == 0 { continue }
+        if shown > 0 { out.push(if options.style is .Long { ", " } else { " " }) }
+        push_unit(mut out, count, UNIT_NAMES[i], UNIT_LETTERS[i], options.style)
+        shown += 1
+        if shown == options.max_units { break }
+    }
+    if shown == 0 {
+        out = ""
+        let second = unit_index(.Second)
+        let zero = if d.ns == 0 && last > second { second } else { last }
+        push_unit(mut out, 0, UNIT_NAMES[zero], UNIT_LETTERS[zero], options.style)
+    }
+    out
+}
+
+/// Reads a duration such as `90s`, `1h30m`, `1.5 hours` or `2 days, 4 hours`, in any case.
+///
+/// Every number needs a unit, from nanoseconds to weeks, as a letter or a word: `ns`, `us` or `µs`,
+/// `ms`, `s`, `m`, `h`, `d`, `w`. `m` is always minutes. Parts may be separated by spaces or a
+/// comma. Each part drops fractions of a nanosecond before addition. A leading sign applies
+/// to the total.
+///
+/// Fails `Malformed` at the first byte that doesn't fit, and `std.Overflow` past about 292 years.
+pub fn parse_duration(s: str) -> std.time.Duration fails { Malformed, std.Overflow } {
+    let input: [u8] = s
+    let (negative, at) = scan_sign(input, skip_spaces(input, 0))
+    let total: u64 = 0
+    loop {
+        let quantity = scan_quantity(input, at)?
+        let start = skip_spaces(input, quantity.end)
+        let end = skip_letters(input, if is_micro(input, start) { start + 2 } else { start })
+        let size = time_unit(s[start..end]) ?? fail Malformed { at: start }
+        total = total.checked_add(times(quantity, input, size)?)?
+        at = skip_spaces(input, end)
+        if at == input.len() { break }
+        if input[at] == ',' { at = skip_spaces(input, at + 1) }
+    }
+    std.time.Duration { ns: with_sign(total, negative)? }
+}
+
+/// `d` as a clock face or a media player shows it: `1:35`, or `2:05:09` from an hour up. Part of a
+/// second is dropped, and hours keep counting past 24.
+pub fn clock(d: std.time.Duration) -> str {
+    let seconds = magnitude(d.ns) / SECOND_NS
+    let hours = seconds / 3_600
+    let minutes = seconds / 60 % 60
+    let out = sign(d.ns < 0 && seconds > 0)
+    if hours > 0 {
+        std.text.push_u64(mut out, hours)
+        out.push(if minutes < 10 { ":0" } else { ":" })
+    }
+    std.text.push_u64(mut out, minutes)
+    out.push(if seconds % 60 < 10 { ":0" } else { ":" })
+    std.text.push_u64(mut out, seconds % 60)
+    out
+}
+
+priv fn unit_index(unit: TimeUnit) -> u64 {
+    match unit {
+        .Day => 0,
+        .Hour => 1,
+        .Minute => 2,
+        .Second => 3,
+        .Millisecond => 4,
+        .Microsecond => 5,
+        .Nanosecond => 6,
+    }
+}
+
+/// Appends `count` of a unit: `2 hours` or `2h`.
+priv fn push_unit(mut out: str, count: u64, name: str, letters: str, style: Style) {
+    match style {
+        .Long => push_plural(mut out, count, name),
+        .Short => {
+            push_comma(mut out, count)
+            out.push(letters)
+        },
+    }
+}
+
+/// Whether a micro sign is at `at`: U+00B5, or the Greek letter U+03BC that looks the same.
+priv fn is_micro(input: [u8], at: u64) -> bool {
+    if at + 1 >= input.len() { return false }
+    (input[at] == 0xC2 && input[at + 1] == 0xB5) || (input[at] == 0xCE && input[at + 1] == 0xBC)
+}
+
+/// The nanoseconds in the unit called `name`.
+priv fn time_unit(name: str) -> Option<u64> {
+    // Reject impossible lengths before allocating a lowercase copy of an arbitrary word.
+    if name.len() > "microseconds".len() { return .None }
+    match std.text.ascii_lower_str(name) {
+        "ns" | "nanosecond" | "nanoseconds" => .Some(1),
+        "us" | "µs" | "μs" | "microsecond" | "microseconds" => .Some(1_000),
+        "ms" | "millisecond" | "milliseconds" => .Some(1_000_000),
+        "s" | "sec" | "secs" | "second" | "seconds" => .Some(SECOND_NS),
+        "m" | "min" | "mins" | "minute" | "minutes" => .Some(60 * SECOND_NS),
+        "h" | "hr" | "hrs" | "hour" | "hours" => .Some(3_600 * SECOND_NS),
+        "d" | "day" | "days" => .Some(DAY_NS),
+        "w" | "week" | "weeks" => .Some(7 * DAY_NS),
+        _ => .None,
+    }
+}

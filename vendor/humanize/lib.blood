@@ -1,0 +1,15 @@
+/// Numbers, byte sizes, durations and times as text people can read, and back again.
+///
+/// Every function is pure: nothing here reads a clock, a file or a locale. Output is English.
+/// Integers, byte sizes and durations are formatted with integer arithmetic only, so no digit is
+/// ever wrong because of floating-point error.
+namespace humanize
+
+/// How units are written.
+@derive(Copy, Eq, Show)
+pub enum Style {
+    /// Whole words: `1.2 million`, `2 hours, 5 minutes`, `3 days ago`.
+    Long,
+    /// Letters: `1.2M`, `2h 5m`, `3d ago`.
+    Short,
+}

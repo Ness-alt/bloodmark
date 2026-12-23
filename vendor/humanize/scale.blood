@@ -1,0 +1,74 @@
+/// Exact scaling of an integer into a larger unit, shared by `compact` and `bytes`.
+namespace humanize
+
+/// The most decimals a scaled value can carry: `10^18` is the largest power of ten a `u64` holds
+/// with room to round.
+pub const MAX_DECIMALS: u8 = 18
+
+/// `whole.frac` of unit number `unit`, where unit 0 is the number itself.
+@derive(Copy)
+priv struct Scaled { whole: u64, frac: u64, unit: u64 }
+
+/// Expresses `n` in the largest unit that leaves at least 1, trying units of `base^1` to
+/// `base^top`, and rounds half up to `decimals` places.
+///
+/// Rounding can reach the next unit (999,950 is 1.0 million, not 1000.0 thousand); when it does and
+/// there is a next unit, the result moves there.
+priv fn scale(n: u64, base: u64, top: u64, decimals: u8) -> Scaled
+    requires base >= 2 && decimals <= MAX_DECIMALS
+{
+    let size: u64 = 1
+    let unit: u64 = 0
+    while unit < top && n / size >= base {
+        size *= base
+        unit += 1
+    }
+    if unit == 0 { return Scaled { whole: n, frac: 0, unit } }
+
+    // Long division, one decimal at a time. Units stop at 2^60, so `rest * 10` fits in a u64.
+    let whole = n / size
+    let rest = n % size
+    let frac: u64 = 0
+    let limit: u64 = 1
+    for _ in 0..decimals.to_u64() {
+        rest *= 10
+        frac = frac * 10 + rest / size
+        rest = rest % size
+        limit *= 10
+    }
+    if rest >= size - rest { frac += 1 }
+    if frac == limit {
+        frac = 0
+        whole += 1
+    }
+    if whole == base && unit < top {
+        whole = 1
+        unit += 1
+    }
+    Scaled { whole, frac, unit }
+}
+
+/// Appends `scaled`, with its whole part grouped by commas. Zeros at the end of the decimals are
+/// dropped unless `keep_zeros`; an unscaled number has no decimals at all.
+priv fn push_scaled(mut out: str, scaled: Scaled, decimals: u8, keep_zeros: bool) {
+    push_comma(mut out, scaled.whole)
+    if scaled.unit == 0 { return }
+    let width = decimals.to_u64()
+    let frac = scaled.frac
+    if !keep_zeros {
+        while width > 0 && frac % 10 == 0 {
+            frac = frac / 10
+            width -= 1
+        }
+    }
+    if width == 0 { return }
+    out.push(".")
+    let digits: u64 = 1
+    let left = frac / 10
+    while left > 0 {
+        digits += 1
+        left = left / 10
+    }
+    for _ in digits..width { out.push("0") }
+    std.text.push_u64(mut out, frac)
+}

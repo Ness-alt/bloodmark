@@ -1,0 +1,44 @@
+namespace app
+
+/// WCAG relative luminance from sRGB bytes. ui.Color.srgb already applies the sRGB transfer, so its floats are linear.
+priv fn lum(k: Rgb) -> f32 {
+    let c = k.c()
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+pub fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let la = lum(a)
+    let lb = lum(b)
+    if la > lb { (la + 0.05) / (lb + 0.05) } else { (lb + 0.05) / (la + 0.05) }
+}
+
+priv fn pals() -> Vec<Pal> { [pal(), pal_cinnabar()] }
+
+test "PAL every text colour reaches 4.5:1 on every surface it can sit on, in BOTH palettes" {
+    let low: f32 = 100.0
+    for p in pals() {
+        let text: Vec<Rgb> = [p.body.clone(), p.muted.clone(), p.h1.clone(), p.h2.clone(), p.h4.clone(), p.warn.clone()]
+        let surf: Vec<Rgb> = [p.side.clone(), p.canvas.clone(), p.surf.clone(), p.raised.clone(), p.sel.clone(), p.hover.clone()]
+        for t in text { for s in surf {
+            let r = contrast(t.clone(), s.clone())
+            if r < low { low = r }
+            assert r >= 4.5
+        } }
+    }
+    let shown = dbg(low)
+    assert shown >= 4.5
+}
+
+test "PAL accent is a graphic (bars, dirty dot), so it needs 3:1 (WCAG 1.4.11) on every surface, in both palettes" {
+    for p in pals() {
+        let surf: Vec<Rgb> = [p.side.clone(), p.canvas.clone(), p.surf.clone(), p.raised.clone(), p.sel.clone(), p.hover.clone()]
+        for s in surf { assert contrast(p.crimson.clone(), s) >= 3.0 }
+    }
+}
+
+test "PAL hierarchy: body is clearly brighter than muted, faint is not text (both palettes)" {
+    for p in pals() {
+        assert contrast(p.body.clone(), p.canvas.clone()) > contrast(p.muted.clone(), p.canvas.clone()) + 3.0
+        assert contrast(p.faint.clone(), p.canvas.clone()) < 4.5
+    }
+}

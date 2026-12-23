@@ -1,0 +1,209 @@
+namespace app
+
+priv fn kk_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_pure(mut st, move mm)
+    if st.has_want {
+        c.focus(line_id(st.want))
+        st.has_want = false
+    }
+    c
+}
+
+priv fn click_line(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, j: u64) {
+    let ix = w.slab.shown.find(line_id(j)) ?? 0u64
+    let r = w.slab.shown.presented[ix]
+    let x = r.x + 6.0
+    let y = r.y + r.h / 2.0
+    w.input_with(mut s, ui.Input.Move { x, y }, draw, kk_on)
+    w.input_with(mut s, ui.Input.Down { x, y }, draw, kk_on)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw, kk_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "probe: Enter after a POINTER click into a line field" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("# A\n\nalpha\nbeta\n"))?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(1u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        click_line(mut w, mut s, mut sh, 1u64)
+        let f1 = w.eph.focus == line_id(1u64)
+        let caret_some = w.eph.caret is .Some(_)
+        let a = dbg("AFTER CLICK focus_is_line1=${f1} caret=${caret_some} lines=${s.lines.len()} sel=${s.lines[1u64].selection.caret}")
+        w.input_with(mut s, ui.Input.Key { key: .Enter }, draw, kk_on)
+        let b = dbg("AFTER ENTER lines=${s.lines.len()}")
+    }
+}
+
+
+priv fn press(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut s, ui.Input.Key { key, mods }, draw, kk_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn after_esc() -> State needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("sandbox_notes")?
+    std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("# A\n\nalpha\nbeta\n"))?
+    let s = init_state()
+    update(mut s, Msg.Open("a.md"))
+    update_pure(mut s, Msg.Activate(1u64))
+    s.lines[0].set("ZZ")
+    update_pure(mut s, Msg.EscEdit)
+    s
+}
+
+test "Cmd+Z, Cmd+Shift+Z, Ctrl+Z, Ctrl+Shift+Z call document undo/redo via real Input.Key when no field is focused" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = after_esc()?
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.note.undo_depth() == 1u64 && !s.act
+        press(mut w, mut s, mut sh, .Char { ch: 122u32 }, ui.Mods { cmd: true })
+        assert s.note.undo_depth() == 0u64 && s.note.redo_depth() == 1u64 && s.note.joined() == "# A\n\nalpha\nbeta\n"
+        press(mut w, mut s, mut sh, .Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true })
+        assert s.note.undo_depth() == 1u64 && s.note.joined().contains("ZZ")
+        press(mut w, mut s, mut sh, .Char { ch: 122u32 }, ui.Mods { ctrl: true })
+        assert s.note.undo_depth() == 0u64
+        press(mut w, mut s, mut sh, .Char { ch: 122u32 }, ui.Mods { ctrl: true, shift: true })
+        assert s.note.undo_depth() == 1u64
+        press(mut w, mut s, mut sh, .Char { ch: 122u32 }, ui.Mods { cmd: true })
+        press(mut w, mut s, mut sh, .Char { ch: 122u32 }, ui.Mods { cmd: true })
+        assert s.status == "Nothing to undo"
+    }
+}
+
+test "while a line field is focused, Cmd+Z commits the edit and undoes it as ONE document step (host chord, bound on the field)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = after_esc()?
+        update_pure(mut s, Msg.Activate(1u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, ui.Input.Focus { id: line_id(0u64) }, draw, kk_on)
+        w.input_with(mut s, ui.Input.Commit { text: "Q", composed: false }, draw, kk_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.lines[0].value.contains("Q")
+        let depth: u64 = s.note.undo_depth()
+        host_press(mut w, mut s, mut sh, 122, 1u32)
+        assert !s.act && s.note.undo_depth() == depth && s.note.redo_depth() == 1u64
+        assert !s.note.joined().contains("Q")
+        update_pure(mut s, Msg.Activate(1u64))
+        s.has_want = false
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, ui.Input.Focus { id: line_id(0u64) }, draw, kk_on)
+        host_press(mut w, mut s, mut sh, 122, 3u32)
+        assert !s.act && s.note.redo_depth() == 0u64 && s.note.joined().contains("ZZ")
+    }
+}
+
+priv fn host_press(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, a: i32, mods: u32) {
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a, b: 0, t_ns: 0u64 }
+    if ev.input(0.0, 0.0) is .Some(inp) { w.input_with(mut s, inp, draw, kk_on) }
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "host-decoded EV_KEY (Return=13, Shift+Return, Esc=27) drive the same bindings as Input.Key" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("# A\n\nalpha\nbeta\n"))?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(1u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        click_line(mut w, mut s, mut sh, 1u64)
+        s.lines[1].select(2u64, 2u64)
+        host_press(mut w, mut s, mut sh, 13, 0u32)
+        assert s.lines.len() == 3u64 && s.lines[1].value == "be" && s.lines[2].value == "ta"
+        host_press(mut w, mut s, mut sh, 13, 2u32)
+        assert s.lines.len() == 4u64
+        host_press(mut w, mut s, mut sh, 27, 0u32)
+        assert !s.act
+    }
+}
+
+test "Enter via real Input.Key splits after a pointer click and after Cmds.focus; Shift+Enter also splits" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("# A\n\nalpha\nbeta\n"))?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(1u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        click_line(mut w, mut s, mut sh, 1u64)
+        assert w.eph.focus == line_id(1u64)
+        s.lines[1].select(2u64, 2u64)
+        press(mut w, mut s, mut sh, .Enter, ui.Mods {})
+        assert s.lines.len() == 3u64 && s.lines[1].value == "be" && s.lines[2].value == "ta"
+        assert w.eph.focus == line_id(2u64)
+        press(mut w, mut s, mut sh, .Enter, ui.Mods { shift: true })
+        assert s.lines.len() == 4u64
+    }
+}
+
+priv fn blur_all(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window) {
+    w.input_with(mut s, ui.Input.Focus { id: ui.Id.none() }, draw, kk_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "window-scope named keys work with no field focused (eph.focus cleared): Enter splits once, Up/Down move foc, Esc commits" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("# A\n\nalpha\nbeta\n"))?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(1u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        blur_all(mut w, mut s, mut sh)
+        assert w.eph.focus != line_id(0u64)
+        let n0 = s.lines.len()
+        press(mut w, mut s, mut sh, .Enter, ui.Mods {})
+        assert s.lines.len() == n0 + 1u64
+        assert s.foc == 1u64
+        blur_all(mut w, mut s, mut sh)
+        press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.foc == 2u64
+        blur_all(mut w, mut s, mut sh)
+        press(mut w, mut s, mut sh, .Up, ui.Mods {})
+        assert s.foc == 1u64
+        blur_all(mut w, mut s, mut sh)
+        press(mut w, mut s, mut sh, .Enter, ui.Mods { shift: true })
+        assert s.lines.len() == n0 + 2u64
+        blur_all(mut w, mut s, mut sh)
+        press(mut w, mut s, mut sh, .Escape, ui.Mods {})
+        assert !s.act
+    }
+}
+
+test "named keys with a line field focused dispatch exactly once (no double split)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("# A\n\nalpha\nbeta\n"))?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(1u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        click_line(mut w, mut s, mut sh, 1u64)
+        let n0 = s.lines.len()
+        press(mut w, mut s, mut sh, .Enter, ui.Mods {})
+        assert s.lines.len() == n0 + 1u64
+    }
+}

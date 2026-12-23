@@ -1,0 +1,6 @@
+/// Unicode canonical decomposition (NFD), and text folded for search: lowercase, no accents, split into words, found in the original text.
+Package {
+    name: "nfd"
+    version: "0.3.0"
+    deps: []
+}

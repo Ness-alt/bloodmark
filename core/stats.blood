@@ -1,0 +1,17 @@
+namespace core
+
+/// Whitespace-separated word count (ASCII space, tab, CR, LF). Pure, single pass, no allocation.
+@budget(max_heap_allocs: 0)
+pub fn word_count(text: str) -> u64 {
+    let n: u64 = 0u64
+    let inw: bool = false
+    for i in 0u64..text.len() {
+        let b: u8 = text.byte(i)
+        let ws: bool = b == ' ' || b == '\n' || b == '\r' || b == '\t'
+        if ws { inw = false } else if !inw { inw = true; n = n + 1u64 }
+    }
+    n
+}
+
+/// Reading time in whole minutes at 200 wpm, rounded up; 0 for an empty note.
+pub fn read_minutes(words: u64) -> u64 { (words + 199u64) / 200u64 }

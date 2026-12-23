@@ -1,0 +1,99 @@
+namespace mrkdwn
+
+/// A character reference: `len` source bytes (0 when there is none) and the `n` bytes of UTF-8
+/// it stands for, packed little-endian.
+@derive(Copy)
+priv struct Entity { len: u64, bytes: u64, n: u64 }
+
+priv const NO_ENTITY: Entity = Entity { len: 0, bytes: 0, n: 0 }
+
+@overflow(wrap)
+priv fn utf8_len(bytes: u64) -> u64 {
+    if bytes == 0 { 0 } else { 8 - (bytes.leading_zeros() >> 3) }
+}
+
+@overflow(wrap)
+priv fn utf8_pack(cp: u64) -> u64 {
+    if cp < 0x80 { return cp }
+    if cp < 0x800 { return (0xc0 | (cp >> 6)) | ((0x80 | (cp & 63)) << 8) }
+    if cp < 0x10000 {
+        return (0xe0 | (cp >> 12)) | ((0x80 | ((cp >> 6) & 63)) << 8) | ((0x80 | (cp & 63)) << 16)
+    }
+    (0xf0 | (cp >> 18)) | ((0x80 | ((cp >> 12) & 63)) << 8) | ((0x80 | ((cp >> 6) & 63)) << 16) | ((0x80 | (cp & 63)) << 24)
+}
+
+/// Reads the reference at `text[q] == '&'`, all of it before `b`.
+@overflow(wrap)
+priv fn entity(text: [u8], q: u64, b: u64) -> Entity {
+    let at = q + 1
+    if at >= b { return NO_ENTITY }
+    if text[at] == '#' {
+        at += 1
+        let cp: u64 = 0
+        let digits: u64 = 0
+        if at < b && (text[at] | 32) == 'x' {
+            at += 1
+            while at < b && digits < 7 {
+                let c = text[at]
+                let low = c | 32
+                let d: u8 = if is(c, C_DIGIT) { c - '0' } else if low >= 'a' && low <= 'f' { low - 'a' + 10 } else { break }
+                cp = cp * 16 + d.to_u64()
+                digits += 1
+                at += 1
+            }
+            if digits > 6 { return NO_ENTITY }
+        } else {
+            while at < b && digits < 8 && is(text[at], C_DIGIT) {
+                cp = cp * 10 + (text[at] - '0').to_u64()
+                digits += 1
+                at += 1
+            }
+            if digits > 7 { return NO_ENTITY }
+        }
+        if digits == 0 || at >= b || text[at] != ';' { return NO_ENTITY }
+        if cp == 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) { cp = 0xfffd }
+        // U+0000 was replaced above, so the packed bytes are never all zero.
+        let bytes = utf8_pack(cp)
+        return Entity { len: at + 1 - q, bytes, n: utf8_len(bytes) }
+    }
+    let h: u64 = 0xcbf29ce484222325
+    while at < b && at - q <= ENTITY_MAX && is(text[at], C_ALNUM) {
+        h = (h ^ text[at].to_u64()) * 0x100000001b3
+        at += 1
+    }
+    let n = at - q - 1
+    if n == 0 || at >= b || text[at] != ';' { return NO_ENTITY }
+    let slot = (h ^ (h >> 29)) & 4095
+    while ENTITY_SLOTS[slot] != 0 {
+        let i = ENTITY_SLOTS[slot].to_u64() - 1
+        let from = ENTITY_AT[i].to_u64()
+        if ENTITY_AT[i + 1].to_u64() - from == n {
+            let j: u64 = 0
+            while j < n && ENTITY_NAMES[from + j] == text[q + 1 + j] { j += 1 }
+            if j == n {
+                let bytes = ENTITY_VALUES[i]
+                return Entity { len: n + 2, bytes, n: utf8_len(bytes) }
+            }
+        }
+        slot = (slot + 1) & 4095
+    }
+    NO_ENTITY
+}
+
+/// Writes what an entity stands for, escaped for HTML text.
+@overflow(wrap)
+priv fn put_entity(e: Entity, mut out: [u8], o0: u64) -> u64 {
+    let o = o0
+    let bytes = e.bytes
+    for _ in 0u64..e.n {
+        let c = (bytes & 255).to_u8()
+        if c == '<' || c == '>' || c == '&' || c == '"' {
+            o = put_escape(mut out, o, c)
+        } else {
+            out[o] = c
+            o += 1
+        }
+        bytes >>= 8
+    }
+    o
+}

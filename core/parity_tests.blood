@@ -1,0 +1,103 @@
+namespace core
+
+// Parity cases ported from raythurman2386/blood-wikilink (MIT, wikilink_tests.blood and parity_tests.blood).
+// Expected values are the reference's start/end byte offsets; targets are compared as written.
+
+priv fn spans_of(src: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for l in scan_links(src) { out.push((l.start, l.end)) }
+    out
+}
+
+test "PW1 code spans and fences keep their brackets" {
+    let src: str = "a [[Real]] link\n\n`[[Not]]` and ``[[AlsoNot]]``\n\n```\n[[Fenced]]\n```\n\nend [[Last]]\n"
+    let l: Vec<Link> = scan_links(src)
+    assert l.len() == 2u64
+    assert l[0u64].target == "Real" && l[1u64].target == "Last"
+}
+
+test "PW2 muninn links corpus fixture offsets" {
+    let src: str = "# Welcome\n\nSee [[Getting Started]] and [[Welcome#Setup|the setup]].\nAn unresolved [[Missing Note]] and a local [[#Heading]].\n"
+    assert src.len() == 125u64
+    let l: Vec<Link> = scan_links(src)
+    assert l.len() == 4u64
+    assert l[0u64].start == 15u64 && l[0u64].end == 34u64 && l[0u64].target == "Getting Started"
+    assert l[1u64].start == 39u64 && l[1u64].end == 66u64 && l[1u64].target == "Welcome"
+    assert l[2u64].start == 82u64 && l[2u64].end == 98u64 && l[2u64].target == "Missing Note"
+    assert l[3u64].start == 111u64 && l[3u64].end == 123u64
+}
+
+test "PW3 unclosed link then a closed one" {
+    let src: str = "Text before [[Open a link\nand a second [[Closed]] one.\n"
+    let l: Vec<Link> = scan_links(src)
+    assert l.len() == 1u64 && l[0u64].start == 39u64 && l[0u64].end == 49u64 && l[0u64].target == "Closed"
+}
+
+test "PW4 embeds are reported at the inner brackets" {
+    let src: str = "![[pic.png]] and ![[Plan.excalidraw|the plan]] and [[Note]]"
+    let s: Vec<(u64, u64)> = spans_of(src)
+    assert s.len() == 3u64
+    assert s[0u64].0 == 1u64 && s[0u64].1 == 12u64
+    assert s[1u64].0 == 18u64 && s[1u64].1 == 46u64
+    assert s[2u64].0 == 51u64 && s[2u64].1 == 59u64
+}
+
+test "PW5 mismatched and tilde fences" {
+    assert scan_links("```\n[[No]]\n```\n[[Yes]]\n").len() == 1u64
+    assert scan_links("~~~\n[[No]]\n~~~\n[[Yes]]\n").len() == 1u64
+    assert scan_links("```\n[[No]]\n````\n[[Yes]]\n").len() == 1u64
+    assert scan_links("  ```\n[[No]]\n   ```   \n[[Yes]]\n").len() == 1u64
+    assert scan_links("```\n[[No]]").len() == 0u64
+}
+
+test "PW6 inline code runs" {
+    assert scan_links("`[[Still]]").len() == 1u64
+    assert scan_links("``a ` [[No]]`` [[Yes]]").len() == 1u64
+}
+
+test "PW7 invalid forms" {
+    assert scan_links("[[]]").len() == 0u64
+    assert scan_links("[[|alias]]").len() == 0u64
+    assert scan_links("[[unclosed").len() == 0u64
+}
+
+test "PW8 unicode offsets and CRLF" {
+    let u: str = "\u{e9} [[Caf\u{e9}#Th\u{e9}|label]]"
+    let l: Vec<Link> = scan_links(u)
+    assert l.len() == 1u64 && l[0u64].start == 3u64 && l[0u64].end == u.len()
+    let c: Vec<(u64, u64)> = spans_of("a\r\n[[X]]\r\n")
+    assert c.len() == 1u64 && c[0u64].0 == 3u64 && c[0u64].1 == 8u64
+}
+
+test "PW9 backslash escapes (blood-wikilink parity)" {
+    assert scan_links("\\[[No]]").len() == 0u64
+    assert scan_links("\\[[No]] [[Yes]]").len() == 1u64
+    assert scan_links("\\\\[[Yes]]").len() == 1u64
+    let e: str = "\\\u{e9}[[No]] \\\\[[Yes]] \\\\[[Caf\u{e9}]]"
+    let l: Vec<Link> = scan_links(e)
+    assert l.len() == 3u64
+    assert l[0u64].start == 3u64 && l[1u64].start == 12u64 && l[2u64].start == 22u64 && l[2u64].end == 31u64
+    assert scan_links("plain \\").len() == 0u64
+}
+
+// Frontmatter parity: blood-frontmatter (MIT) accepts a leading UTF-8 BOM and CRLF.
+test "PF1 BOM-prefixed frontmatter is a Frontmatter span and tiles exactly" {
+    let src: str = "\u{feff}---\r\n# c\r\ntags: a\r\n---\r\nbody\r\n"
+    assert frontmatter_len(src) == 27u64
+    let n: Note = Note.new(src.clone())
+    assert n.check() && n.joined() == src
+    assert n.spans[0u64].kind == BlockKind.Frontmatter && n.spans[0u64].start == 0u64
+    assert n.spans[1u64].kind == BlockKind.Paragraph
+    for i in 0u64..n.block_count() { assert n.activate_block(i); n.deactivate_block() }
+    assert n.text == src && !n.dirty
+    assert frontmatter_len("\u{feff}---\n") == 0u64
+    assert frontmatter_len("\u{feff} ---\na\n---\n") == 0u64
+}
+
+test "PF2 comment, blank and indented-list frontmatter bodies stay one block" {
+    let src: str = "---\ntitle: Board\n# note\n\ntags:\n  - work\n  - 'home'\n---\nafter\n"
+    let n: Note = Note.new(src.clone())
+    assert n.check() && n.spans[0u64].kind == BlockKind.Frontmatter
+    assert n.spans[0u64].end == frontmatter_len(src) && frontmatter_len(src) > 0u64
+    assert n.block_text(1u64) == "after\n"
+}

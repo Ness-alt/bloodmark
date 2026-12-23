@@ -1,0 +1,40 @@
+stateDiagram-v2
+    %% suite: guard
+    %% verdict: PROVED guard (42 states, 432 edges, depth 6)
+    state "Clean" as Clean
+    state "Dirty" as Dirty
+    state "Prompting" as Prompting
+    state "Quitting" as Quitting
+    [*] --> Clean
+    Clean --> Dirty : Edit
+    Clean --> Clean : Save
+    Clean --> Clean : SaveFail
+    Clean --> Clean : Open
+    Clean --> Clean : New
+    Clean --> Clean : Back
+    Clean --> Clean : Fwd
+    Clean --> Quitting : Quit
+    Dirty --> Dirty : Edit
+    Dirty --> Clean : Save
+    Dirty --> Dirty : SaveFail
+    Dirty --> Prompting : Open
+    Dirty --> Prompting : New
+    Dirty --> Prompting : Back
+    Dirty --> Prompting : Fwd
+    Dirty --> Prompting : Quit
+    Prompting --> Prompting : Edit
+    Prompting --> Clean : Save
+    Prompting --> Prompting : SaveFail
+    Prompting --> Prompting : Open
+    Prompting --> Prompting : New
+    Prompting --> Prompting : Back
+    Prompting --> Prompting : Fwd
+    Prompting --> Prompting : Quit
+    Prompting --> Clean : PromptSave
+    Prompting --> Prompting : PromptSaveFail
+    Prompting --> Clean : PromptDiscard
+    Prompting --> Dirty : PromptCancel
+    Prompting --> Quitting : Save
+    Prompting --> Quitting : PromptSave
+    Prompting --> Quitting : PromptDiscard
+    Quitting --> [*]

@@ -1,0 +1,37 @@
+namespace app
+
+struct SpikeApp {
+    book: ui.SharedDocument
+    pane: ui.authority.Owner
+}
+
+enum SpikeMsg { Noop }
+
+priv fn spike_draw(s: SpikeApp, mut v: ui.View<SpikeMsg>) {
+    v.scroll("sc", ui.Box { h: .Fill }, |mut v| {
+        v.col("c", ui.Box {}, |mut v| {
+            let st = v.style(ui.Style {})
+            v.text("t", "rendered block", st)
+            v.editor("ed", "Block", s.book, s.pane)
+        })
+    })
+}
+
+priv fn spike_on(mut _s: SpikeApp, move _msg: SpikeMsg, move cmds: ui.Cmds<SpikeMsg>) -> ui.Cmds<SpikeMsg> { cmds }
+
+test "spike D3: focus mounts, but typing into v.editor never reaches the SharedDocument under ui.run-style input" {
+    let w = ui.Scene.open<SpikeMsg>(32, 300.0, 200.0)
+    let sh = ui.Window.headless(.Dark)
+    let .Some(book) = ui.SharedDocument.new(ui.key("book"), "hello", ui.doc.HistoryLimit {}, 2) else { assert false; return }
+    let .Some(pane) = book.mount(ui.key("pane"), 1) else { assert false; return }
+    let app = SpikeApp { book: move book, pane }
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, spike_draw)
+    let field = ui.key("sc").child("c").child("ed")
+    assert w.control(field) is .Some(_)
+    w.input_with(mut app, ui.Input.Focus { id: field }, spike_draw, spike_on)
+    assert w.eph.focus == field
+    w.input_with(mut app, ui.Input.Commit { text: "X", composed: false }, spike_draw, spike_on)
+    w.input_with(mut app, ui.Input.Key { key: .Char { ch: 121u32 } }, spike_draw, spike_on)
+    let got = app.book.doc.text.clone()
+    assert got == "hello"
+}

@@ -1,0 +1,159 @@
+/// Tests for `comma`, `ordinal` and `compact`.
+namespace humanize.tests
+
+test "comma groups digits in threes" {
+    assert humanize.comma(0) == "0"
+    assert humanize.comma(7) == "7"
+    assert humanize.comma(999) == "999"
+    assert humanize.comma(1_000) == "1,000"
+    assert humanize.comma(12_345) == "12,345"
+    assert humanize.comma(100_000) == "100,000"
+    assert humanize.comma(1_000_000) == "1,000,000"
+    assert humanize.comma(1_002_003) == "1,002,003"
+}
+
+test "comma keeps the sign outside the groups" {
+    assert humanize.comma(-1) == "-1"
+    assert humanize.comma(-999) == "-999"
+    assert humanize.comma(-1_000) == "-1,000"
+    assert humanize.comma(-123_456) == "-123,456"
+}
+
+test "comma covers the whole integer range" {
+    assert humanize.comma(std.i64.MAX) == "9,223,372,036,854,775,807"
+    assert humanize.comma(std.i64.MIN) == "-9,223,372,036,854,775,808"
+    assert humanize.comma_u64(std.u64.MAX) == "18,446,744,073,709,551,615"
+}
+
+test "comma_f64 groups only the whole part" {
+    assert humanize.comma_f64(1234567.891, 2) == "1,234,567.89"
+    assert humanize.comma_f64(1234567.891, 0) == "1,234,568"
+    assert humanize.comma_f64(0.12345, 4) == "0.1235"
+    assert humanize.comma_f64(-9876.5, 1) == "-9,876.5"
+    assert humanize.comma_f64(999.999, 2) == "1,000.00"
+    assert humanize.comma_f64(-999.999, 2) == "-1,000.00"
+}
+
+test "comma_f64 never prints negative zero" {
+    assert humanize.comma_f64(-0.001, 2) == "0.00"
+    assert humanize.comma_f64(-0.0, 0) == "0"
+    assert humanize.comma_f64(-0.01, 2) == "-0.01"
+}
+
+test "comma_f64 passes through values that are not numbers" {
+    assert humanize.comma_f64(std.f64.NAN, 2) == "NaN"
+    assert humanize.comma_f64(std.f64.INFINITY, 2) == "inf"
+    assert humanize.comma_f64(std.f64.NEG_INFINITY, 2) == "-inf"
+}
+
+test "ordinal picks the English suffix" {
+    assert humanize.ordinal(0) == "0th"
+    assert humanize.ordinal(1) == "1st"
+    assert humanize.ordinal(2) == "2nd"
+    assert humanize.ordinal(3) == "3rd"
+    assert humanize.ordinal(4) == "4th"
+    assert humanize.ordinal(10) == "10th"
+    assert humanize.ordinal(21) == "21st"
+    assert humanize.ordinal(102) == "102nd"
+    assert humanize.ordinal(1_234) == "1,234th"
+}
+
+test "ordinal uses th for every number ending in 11, 12 or 13" {
+    assert humanize.ordinal(11) == "11th"
+    assert humanize.ordinal(12) == "12th"
+    assert humanize.ordinal(13) == "13th"
+    assert humanize.ordinal(111) == "111th"
+    assert humanize.ordinal(1_012) == "1,012th"
+    assert humanize.ordinal(1_000_013) == "1,000,013th"
+    assert humanize.ordinal(std.u64.MAX) == "18,446,744,073,709,551,615th"
+}
+
+test "compact shortens large numbers" {
+    assert humanize.compact(0) == "0"
+    assert humanize.compact(999) == "999"
+    assert humanize.compact(1_000) == "1K"
+    assert humanize.compact(1_234) == "1.2K"
+    assert humanize.compact(15_300) == "15.3K"
+    assert humanize.compact(3_400_000) == "3.4M"
+    assert humanize.compact(7_800_000_000) == "7.8B"
+    assert humanize.compact(1_500_000_000_000) == "1.5T"
+    assert humanize.compact(-1_234) == "-1.2K"
+}
+
+test "compact moves to the next unit when rounding reaches it" {
+    assert humanize.compact(999_949) == "999.9K"
+    assert humanize.compact(999_950) == "1M"
+    assert humanize.compact(999_999_999) == "1B"
+    assert humanize.compact(-999_950) == "-1M"
+}
+
+test "compact stays in trillions when there is no larger letter" {
+    assert humanize.compact(1_234_500_000_000_000) == "1,234.5T"
+    assert humanize.compact(std.i64.MIN) == "-9,223,372T"
+}
+
+test "compact writes unit names in the long style" {
+    let long = humanize.CompactOptions { style: .Long }
+    assert humanize.compact_with(950, long) == "950"
+    assert humanize.compact_with(1_000, long) == "1 thousand"
+    assert humanize.compact_with(1_234_567, long) == "1.2 million"
+    assert humanize.compact_with(2_000_000_000, long) == "2 billion"
+    assert humanize.compact_with(1_000_000_000_000, long) == "1 trillion"
+    assert humanize.compact_with(4_500_000_000_000_000, long) == "4.5 quadrillion"
+    assert humanize.compact_with(std.i64.MAX, long) == "9.2 quintillion"
+}
+
+test "compact decimals can be raised, dropped or padded" {
+    assert humanize.compact_with(1_234_567, humanize.CompactOptions { decimals: 3 }) == "1.235M"
+    assert humanize.compact_with(1_567, humanize.CompactOptions { decimals: 0 }) == "2K"
+    assert humanize.compact_with(1_204_000, humanize.CompactOptions { decimals: 2 }) == "1.2M"
+    assert humanize.compact_with(1_204_000, humanize.CompactOptions { decimals: 2, keep_zeros: true }) == "1.20M"
+    assert humanize.compact_with(42, humanize.CompactOptions { decimals: 2, keep_zeros: true }) == "42"
+}
+
+/// `parse_compact`, with a failure shown as text so tests can compare it.
+priv fn parsed_compact(s: str) -> str {
+    try {
+        "${humanize.parse_compact(s)?}"
+    } catch {
+        Malformed { at } => "malformed at $at",
+        std.Overflow {} => "overflow",
+    }
+}
+
+test "parse_compact reads letters and words" {
+    assert parsed_compact("950") == "950"
+    assert parsed_compact("1.2K") == "1200"
+    assert parsed_compact("10k") == "10000"
+    assert parsed_compact("3.4 M") == "3400000"
+    assert parsed_compact("1,234.5T") == "1234500000000000"
+    assert parsed_compact("1.2 million") == "1200000"
+    assert parsed_compact("2 Billion") == "2000000000"
+    assert parsed_compact("4.5 quadrillion") == "4500000000000000"
+    assert parsed_compact(" -1.5K ") == "-1500"
+    assert parsed_compact("+7") == "7"
+}
+
+test "parse_compact is strict" {
+    assert parsed_compact("") == "malformed at 0"
+    assert parsed_compact("-") == "malformed at 1"
+    assert parsed_compact("1.2X") == "malformed at 3"
+    assert parsed_compact("1,2K") == "malformed at 1"
+    assert parsed_compact("1K 2") == "malformed at 3"
+    assert parsed_compact("1.2345K") == "1234"
+}
+
+test "parse_compact covers the whole range" {
+    assert parsed_compact("9223372036854775807") == "9223372036854775807"
+    assert parsed_compact("9223372036854775808") == "overflow"
+    assert parsed_compact("-9223372036854775808") == "-9223372036854775808"
+    assert parsed_compact("10 quintillion") == "overflow"
+}
+
+test "rounded compact numbers can overflow while full precision preserves the limits" {
+    let rounded = humanize.CompactOptions { decimals: 2 }
+    assert parsed_compact(humanize.compact_with(std.i64.MAX, rounded)) == "overflow"
+    let full = humanize.CompactOptions { decimals: 18 }
+    assert humanize.parse_compact(humanize.compact_with(std.i64.MAX, full))? == std.i64.MAX
+    assert humanize.parse_compact(humanize.compact_with(std.i64.MIN, full))? == std.i64.MIN
+}

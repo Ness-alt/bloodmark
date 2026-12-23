@@ -1,0 +1,335 @@
+namespace app
+
+/// Statechart model of the unsaved-changes guard (State.update): what `Pend`, `dirty()` and `quit` can look like.
+/// Edge cases it deliberately models because the real app allows them: Open/New/Quit while a prompt is showing
+/// replace the pending action, Back/Fwd are ignored while prompting, Edit keeps the prompt open, a failed save
+/// keeps the prompt open with the edits intact, and Save (Cmd+S) while prompting is the same as the Save choice.
+/// Not modelled: Undo/Redo, failing loads, failing creates (these never drop edits).
+@derive(Eq, Hash, Copy, verify.Statechart)
+pub enum Pk { Open, New, Back, Fwd, Quit }
+
+@derive(Eq, Hash, Copy, verify.Statechart)
+pub enum Guard {
+    @verify.Statechart(initial: true)
+    Clean,
+    Dirty,
+    Prompting { pend: Pk },
+    @verify.Statechart(terminal: true)
+    Quitting,
+}
+
+/// `note` counts completed navigations (mod 3); `edits` is a ghost count of unsaved edits (0..=2).
+@derive(Eq, Hash, Copy, verify.Statechart)
+pub struct GState { pub phase: Guard, pub note: u8, pub edits: u8 }
+
+@derive(Eq, Hash, Copy)
+pub enum GAct { Edit, Save, SaveFail, Open, New, Back, Fwd, Quit, PromptSave, PromptSaveFail, PromptDiscard, PromptCancel }
+
+@derive(Copy)
+pub struct GuardModel {}
+
+priv fn bump(n: u8) -> u8 { if n >= 2u8 { 2u8 } else { n + 1u8 } }
+priv fn next_note(n: u8) -> u8 { (n + 1u8) % 3u8 }
+
+/// Outcome of running the held action after a successful save or an explicit discard.
+priv fn proceed(g: GState, p: Pk) -> GState {
+    if p is Pk.Quit { GState { phase: Guard.Quitting, note: g.note, edits: 0u8 } }
+    else { GState { phase: Guard.Clean, note: next_note(g.note), edits: 0u8 } }
+}
+
+priv fn hold(g: GState, p: Pk) -> GState { GState { phase: Guard.Prompting { pend: p }, note: g.note, edits: g.edits } }
+
+impl verify.Model<GState, GAct> for GuardModel {
+    fn init(_m: Self, mut out: Vec<GState>) { out.push(GState { phase: Guard.Clean, note: 0u8, edits: 0u8 }) }
+    fn actions(_m: Self, s: GState, mut out: Vec<GAct>) {
+        match s.phase {
+            Guard.Clean => { for a in [GAct.Edit, GAct.Save, GAct.SaveFail, GAct.Open, GAct.New, GAct.Back, GAct.Fwd, GAct.Quit] { out.push(a) } },
+            Guard.Dirty => { for a in [GAct.Edit, GAct.Save, GAct.SaveFail, GAct.Open, GAct.New, GAct.Back, GAct.Fwd, GAct.Quit] { out.push(a) } },
+            Guard.Prompting { .. } => { for a in [GAct.Edit, GAct.Save, GAct.SaveFail, GAct.Open, GAct.New, GAct.Back, GAct.Fwd, GAct.Quit, GAct.PromptSave, GAct.PromptSaveFail, GAct.PromptDiscard, GAct.PromptCancel] { out.push(a) } },
+            Guard.Quitting => (),
+        }
+    }
+    fn step(_m: Self, s: GState, a: GAct) -> Option<GState> {
+        match s.phase {
+            Guard.Quitting => .None,
+            Guard.Clean => match a {
+                GAct.Edit => .Some(GState { phase: Guard.Dirty, note: s.note, edits: 1u8 }),
+                GAct.Save => .Some(s),
+                GAct.SaveFail => .Some(s),
+                GAct.Open => .Some(GState { phase: Guard.Clean, note: next_note(s.note), edits: 0u8 }),
+                GAct.New => .Some(GState { phase: Guard.Clean, note: next_note(s.note), edits: 0u8 }),
+                GAct.Back => .Some(GState { phase: Guard.Clean, note: next_note(s.note), edits: 0u8 }),
+                GAct.Fwd => .Some(GState { phase: Guard.Clean, note: next_note(s.note), edits: 0u8 }),
+                GAct.Quit => .Some(GState { phase: Guard.Quitting, note: s.note, edits: 0u8 }),
+                _ => .None,
+            },
+            Guard.Dirty => match a {
+                GAct.Edit => .Some(GState { phase: Guard.Dirty, note: s.note, edits: bump(s.edits) }),
+                GAct.Save => .Some(GState { phase: Guard.Clean, note: s.note, edits: 0u8 }),
+                GAct.SaveFail => .Some(s),
+                GAct.Open => .Some(hold(s, Pk.Open)),
+                GAct.New => .Some(hold(s, Pk.New)),
+                GAct.Back => .Some(hold(s, Pk.Back)),
+                GAct.Fwd => .Some(hold(s, Pk.Fwd)),
+                GAct.Quit => .Some(hold(s, Pk.Quit)),
+                _ => .None,
+            },
+            Guard.Prompting { pend } => match a {
+                GAct.Edit => .Some(GState { phase: s.phase, note: s.note, edits: bump(s.edits) }),
+                GAct.Save => .Some(proceed(s, pend)),
+                GAct.PromptSave => .Some(proceed(s, pend)),
+                GAct.SaveFail => .Some(s),
+                GAct.PromptSaveFail => .Some(s),
+                GAct.PromptDiscard => .Some(proceed(s, pend)),
+                GAct.PromptCancel => .Some(GState { phase: Guard.Dirty, note: s.note, edits: s.edits }),
+                GAct.Open => .Some(hold(s, Pk.Open)),
+                GAct.New => .Some(hold(s, Pk.New)),
+                GAct.Quit => .Some(hold(s, Pk.Quit)),
+                GAct.Back => .Some(s),
+                GAct.Fwd => .Some(s),
+            },
+        }
+    }
+    fn check(_m: Self, s: GState, mut broken: Vec<verify.FailureId>) {
+        let ok: bool = match s.phase {
+            Guard.Clean => s.edits == 0u8,
+            Guard.Dirty => s.edits > 0u8,
+            Guard.Prompting { .. } => s.edits > 0u8,
+            Guard.Quitting => s.edits == 0u8,
+        }
+        if !ok { broken.push(verify.FailureId.invariant("edits_match_phase", verify.FailureKind.Custom("edits_match_phase"))) }
+    }
+}
+
+impl verify.Named<GAct> for GuardModel {
+    fn action_name(_m: Self, a: GAct) -> str {
+        match a {
+            GAct.Edit => "Edit",
+            GAct.Save => "Save",
+            GAct.SaveFail => "SaveFail",
+            GAct.Open => "Open",
+            GAct.New => "New",
+            GAct.Back => "Back",
+            GAct.Fwd => "Fwd",
+            GAct.Quit => "Quit",
+            GAct.PromptSave => "PromptSave",
+            GAct.PromptSaveFail => "PromptSaveFail",
+            GAct.PromptDiscard => "PromptDiscard",
+            GAct.PromptCancel => "PromptCancel",
+        }
+    }
+}
+
+priv fn explored() -> verify.Explored<GState, GAct, verify.Exact<GuardModel, GState>> {
+    let sp = verify.spec<GuardModel, GState, GAct>(GuardModel {})
+    sp.try_explore(.{ name: "guard" })
+}
+
+test "guard model: exhaustive walk proves the edit-count invariant" {
+    let found = explored()
+    assert found.verdict is verify.Proof.Proved { .. }
+}
+
+priv fn clean_exit(a: GAct) -> bool { a is GAct.Save || a is GAct.PromptSave || a is GAct.PromptDiscard }
+
+priv fn find(states: Vec<GState>, g: GState) -> u64 {
+    let at: u64 = states.len()
+    for i in 0u64..states.len() { if states[i] == g { at = i } }
+    at
+}
+
+test "guard proofs: (a) no edit loss, (b) quit prompts first, (c) cancel returns to Dirty, (d) reachable, no dead ends" {
+    let found = explored()
+    assert found.verdict is verify.Proof.Proved { .. }
+    let m: GuardModel = GuardModel {}
+    let states: Vec<GState> = []
+    for i in 0u64..found.space.states_len() { if found.space.get_cloned(i) is .Some(g) { states.push(g) } }
+    let from_ix: Vec<u64> = []
+    let to_ix: Vec<u64> = []
+    let pends: u64 = 0u64
+    let saw_clean: bool = false
+    let saw_dirty: bool = false
+    let saw_quit: bool = false
+    for g in states {
+        let acts: Vec<GAct> = []
+        verify.Model.actions(m, g, mut acts)
+        if g.phase is Guard.Quitting { assert acts.len() == 0u64; saw_quit = true } else { assert acts.len() > 0u64 }
+        if g.phase is Guard.Clean { saw_clean = true }
+        if g.phase is Guard.Dirty { saw_dirty = true }
+        let has_cancel: bool = false
+        for a in acts {
+            let t: GState = verify.Model.step(m, g, a) ?? g
+            assert verify.Model.step(m, g, a) is .Some(_)
+            from_ix.push(find(states.clone(), g))
+            to_ix.push(find(states.clone(), t))
+            assert find(states.clone(), t) < states.len()
+            let drops: bool = g.edits > 0u8 && t.edits == 0u8
+            // (a) edits only vanish through a successful Save or an explicit Discard; failures change nothing.
+            if drops { assert clean_exit(a) }
+            if !drops { assert t.edits >= g.edits }
+            if a is GAct.SaveFail || a is GAct.PromptSaveFail { assert t == g }
+            if a is GAct.PromptDiscard { assert t.edits == 0u8 }
+            if t.phase is Guard.Clean && g.edits > 0u8 { assert clean_exit(a) }
+            if t.phase is Guard.Quitting && g.edits > 0u8 {
+                assert clean_exit(a)
+                assert g.phase is Guard.Prompting { pend: Pk.Quit }
+            }
+            // (b) Quit from Dirty always prompts first, edits intact.
+            if g.phase is Guard.Dirty && a is GAct.Quit { assert t.phase is Guard.Prompting { pend: Pk.Quit } && t.edits == g.edits && t.note == g.note }
+            // (c) Cancel returns to Dirty with the same note and edits.
+            if a is GAct.PromptCancel { assert t.phase is Guard.Dirty && t.note == g.note && t.edits == g.edits }
+            if g.phase is Guard.Prompting { if a is GAct.PromptCancel { has_cancel = true } }
+        }
+        if g.phase is Guard.Prompting { assert has_cancel; pends = pends + 1u64 }
+    }
+    // (d) every state kind and every pending kind is reached; Quitting is reachable from every state.
+    assert saw_clean && saw_dirty && saw_quit
+    for k in [Pk.Open, Pk.New, Pk.Back, Pk.Fwd, Pk.Quit] {
+        let hit: bool = false
+        for g in states { if g.phase is Guard.Prompting { pend } { if pend == k { hit = true } } }
+        assert hit
+    }
+    let good: Vec<bool> = []
+    for g in states { good.push(g.phase is Guard.Quitting) }
+    let changed: bool = true
+    while changed {
+        changed = false
+        for e in 0u64..from_ix.len() {
+            if good[to_ix[e]] && !good[from_ix[e]] { let _ = try std.Vec.replace(mut good, from_ix[e], move true); changed = true }
+        }
+    }
+    for i in 0u64..good.len() { assert good[i] }
+}
+
+test "guard diagram: Mermaid is rendered from the explored model" {
+    let found = explored()
+    let chart: str = verify.Spec.render_statechart(GuardModel {}, "guard", found)
+    assert chart.contains("stateDiagram-v2")
+}
+
+priv fn gseed(rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("sandbox_notes")?
+    std.sys.Fs.write("sandbox_notes/${rel}", std.bytes.of_str(text))?
+}
+
+/// The model phase the real State is in.
+priv fn real_phase(s: State) -> Guard {
+    if s.quit { return Guard.Quitting }
+    if s.pend is .Open { return Guard.Prompting { pend: Pk.Open } }
+    if s.pend is .New { return Guard.Prompting { pend: Pk.New } }
+    if s.pend is .Quit { return Guard.Prompting { pend: Pk.Quit } }
+    if s.pend is .Hist { return Guard.Prompting { pend: if s.pend_hix < s.hix { Pk.Back } else { Pk.Fwd } } }
+    if s.dirty() { Guard.Dirty } else { Guard.Clean }
+}
+
+priv fn has_text(s: State, tag: str) -> bool { s.note.joined().contains(tag) || s.edit_text().contains(tag) }
+
+priv fn act_ix(a: GAct) -> u64 {
+    match a {
+        GAct.Edit => 0u64, GAct.Save => 1u64, GAct.SaveFail => 2u64, GAct.Open => 3u64, GAct.New => 4u64, GAct.Back => 5u64,
+        GAct.Fwd => 6u64, GAct.Quit => 7u64, GAct.PromptSave => 8u64, GAct.PromptSaveFail => 9u64, GAct.PromptDiscard => 10u64, GAct.PromptCancel => 11u64,
+    }
+}
+
+test "conformance: the real State.update follows the guard model through random event sequences" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        gseed("a.md", "# A\n\nbody a\n")?
+        gseed("b.md", "# B\n\nbody b\n")?
+        let model: GuardModel = GuardModel {}
+        let r: u64 = 987654321u64
+        let k: u64 = 0u64
+        let used: Vec<u64> = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+        let stutters: u64 = 0u64
+        let quits: u64 = 0u64
+        for walk in 0u64..60u64 {
+            let s = init_state()
+            update(mut s, Msg.Open("a.md"))
+            let g: GState = GState { phase: Guard.Clean, note: 0u8, edits: 0u8 }
+            let tag: str = ""
+            let step: u64 = 0u64
+            while step < 40u64 && !(g.phase is Guard.Quitting) {
+                step = step + 1u64
+                let acts: Vec<GAct> = []
+                verify.Model.actions(model, g, mut acts)
+                r = (r * 1103515245u64 + 12345u64) % 2147483648u64
+                let a: GAct = acts[(r / 65536u64) % acts.len()]
+                let cur0: str = s.cur.clone()
+                let before: str = "${s.note.joined()}|${s.edit_text()}"
+                // Back/Fwd with no history target are a no-op in the real app (the model assumes a target exists).
+                let no_target: bool = (a is GAct.Back && s.hix == 0u64) || (a is GAct.Fwd && s.hix + 1u64 >= s.hist.len())
+                if no_target && (g.phase is Guard.Clean || g.phase is Guard.Dirty) {
+                    update(mut s, if a is GAct.Back { Msg.HistBack } else { Msg.HistFwd })
+                    assert real_phase(s) == g.phase && s.cur == cur0
+                    stutters = stutters + 1u64
+                    continue
+                }
+                used[act_ix(a)] = used[act_ix(a)] + 1u64
+                let keep: str = s.cur.clone()
+                if a is GAct.Edit {
+                    k = k + 1u64
+                    tag = "# e${k}"
+                    update(mut s, Msg.Activate(0u64))
+                    assert s.act
+                    s.lines[0].set(tag.clone())
+                } else if a is GAct.Save {
+                    update(mut s, Msg.Save)
+                } else if a is GAct.SaveFail {
+                    s.cur = "bad.txt"
+                    update(mut s, Msg.Save)
+                    s.cur = keep.clone()
+                } else if a is GAct.Open {
+                    update(mut s, Msg.Open(if s.cur == "a.md" { "b.md" } else { "a.md" }))
+                } else if a is GAct.New {
+                    k = k + 1u64
+                    update(mut s, Msg.NewName("n${k}.md"))
+                    update(mut s, Msg.NewCreate)
+                } else if a is GAct.Back {
+                    update(mut s, Msg.HistBack)
+                } else if a is GAct.Fwd {
+                    update(mut s, Msg.HistFwd)
+                } else if a is GAct.Quit {
+                    update(mut s, Msg.CloseReq)
+                } else if a is GAct.PromptSave {
+                    update(mut s, Msg.GuardSave)
+                } else if a is GAct.PromptSaveFail {
+                    s.cur = "bad.txt"
+                    update(mut s, Msg.GuardSave)
+                    s.cur = keep.clone()
+                } else if a is GAct.PromptDiscard {
+                    update(mut s, Msg.GuardDiscard)
+                } else {
+                    update(mut s, Msg.GuardCancel)
+                }
+                let t: GState = verify.Model.step(model, g, a) ?? g
+                assert verify.Model.step(model, g, a) is .Some(_)
+                assert real_phase(s) == t.phase
+                if !(t.phase is Guard.Quitting) {
+                    assert s.dirty() == (t.edits > 0u8)
+                    assert (s.pend is .None) == !(t.phase is Guard.Prompting { .. })
+                    if t.edits > 0u8 { assert has_text(s, tag.clone()) }
+                    assert (s.cur != cur0) == (t.note != g.note)
+                    if a is GAct.PromptCancel { assert s.cur == cur0 && "${s.note.joined()}|${s.edit_text()}" == before }
+                    if a is GAct.SaveFail || a is GAct.PromptSaveFail {
+                        assert s.cur == cur0 && s.status.contains("save failed")
+                        assert "${s.note.joined()}|${s.edit_text()}" == before || has_text(s, tag.clone())
+                    }
+                } else { quits = quits + 1u64 }
+                if t.edits == 0u8 { tag = "" }
+                g = t
+            }
+        }
+        for i in 0u64..used.len() { assert used[i] > 0u64 }
+        assert quits > 0u64 && stutters > 0u64
+    }
+}
+
+test "docs/guard.mmd matches the rendered model (drift check; skipped when not run from the repo root)" {
+    let found = explored()
+    let chart: str = verify.Spec.render_statechart(GuardModel {}, "guard", found)
+    provide { std.sys.SystemFs } {
+        if std.sys.Fs.exists("package.lock")? {
+            let doc: str = std.sys.Fs.read_text("docs/guard.mmd")?
+            assert std.text.trim(doc) == std.text.trim(chart)
+        }
+    }
+}

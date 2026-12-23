@@ -1,0 +1,137 @@
+namespace core
+
+priv fn sample() -> str {
+    "\n# Title\n\npara one\nline two\n\n\n- a\n  - b\n- c\n\n> q\n> > r\n\n---\n```rs\ncode\n\nmore\n```\n<div>\nhi\n</div>\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nlast \u{e9}\u{1f9ea}"
+}
+
+test "4 spans tile the buffer byte-exactly; focus toggling is zero-diff" {
+    let n: Note = Note.new(sample())
+    assert n.check()
+    assert n.joined() == n.text
+    assert n.block_count() >= 8u64
+    assert n.spans[0u64].start == 0u64
+    assert n.spans[0u64].kind == BlockKind.Heading
+    let before: str = n.text.clone()
+    for i in 0u64..n.block_count() {
+        assert n.activate_block(i)
+        assert n.check()
+        n.deactivate_block()
+        assert n.check()
+    }
+    assert n.text == before && !n.dirty && n.undo_depth() == 0u64
+    assert n.joined() == before
+    let e: Note = Note.new("")
+    assert e.check() && e.block_count() == 1u64
+    let w: Note = Note.new("  \n\n \n")
+    assert w.check() && w.block_count() == 1u64
+    let crlf: Note = Note.new("# a\r\n\r\npara\r\n")
+    assert crlf.check() && crlf.block_count() == 2u64
+}
+
+test "5 undo/redo across block switches and merge fidelity" {
+    let n: Note = Note.new("# H\n\nalpha\n\nbeta\n\ngamma\n")
+    let orig: str = n.text.clone()
+    assert n.block_count() == 4u64
+    n.activate_block(1u64)
+    assert n.edit_active_block("alpha2\n\n")
+    n.activate_block(3u64)
+    assert n.edit_active_block("gamma2\n")
+    n.deactivate_block()
+    assert n.dirty && n.undo_depth() == 2u64
+    let edited: str = n.text.clone()
+    assert n.undo_edit() && n.undo_edit()
+    assert n.text == orig && n.check()
+    assert !n.undo_edit()
+    assert n.redo_edit() && n.redo_edit()
+    assert n.text == edited && n.check()
+    assert !n.redo_edit()
+    n.activate_block(2u64)
+    assert n.merge_with_prev_block()
+    assert n.text == "# H\n\nalpha2\nbeta\n\ngamma2\n"
+    assert n.check()
+    assert n.undo_edit()
+    assert n.text == edited
+    assert n.redo_edit()
+    assert n.text == "# H\n\nalpha2\nbeta\n\ngamma2\n"
+    n.deactivate_block()
+    n.activate_block(0u64)
+    assert !n.merge_with_prev_block()
+    assert n.move_next_block() && n.active is .Some(1u64)
+    let c: Note = Note.new("a\r\n\r\nb\r\n")
+    c.activate_block(1u64)
+    assert c.merge_with_prev_block()
+    assert c.text == "a\r\nb\r\n"
+    assert c.undo_edit() && c.text == "a\r\n\r\nb\r\n"
+}
+
+test "move next/prev walk the blocks and clamp" {
+    let n: Note = Note.new("a\n\nb\n\nc\n")
+    n.activate_block(0u64)
+    assert n.move_next_block() && n.active is .Some(1u64)
+    assert n.move_next_block() && n.active is .Some(2u64)
+    assert !n.move_next_block() && n.active is .Some(2u64)
+    assert n.move_prev_block() && n.active is .Some(1u64)
+    n.deactivate_block()
+    assert !n.move_next_block() && !n.edit_active_block("x")
+}
+
+test "edit that splits a block re-derives spans on deactivate" {
+    let n: Note = Note.new("one\n")
+    n.activate_block(0u64)
+    assert n.edit_active_block("one\n\n# two\n\nthree\n")
+    assert n.block_count() == 1u64 && n.check()
+    n.deactivate_block()
+    assert n.block_count() == 3u64 && n.check()
+}
+
+test "6 path validator" {
+    assert is_valid_path("a.md") && is_valid_path("dir/sub/a b.md") && is_valid_path("a..b.md")
+    assert path_error("") is .Some(.Empty)
+    assert path_error("/etc/x.md") is .Some(.Absolute)
+    assert path_error("C:x.md") is .Some(.Absolute)
+    assert path_error("../a.md") is .Some(.Traversal)
+    assert path_error("a/../../b.md") is .Some(.Traversal)
+    assert path_error("a/./b.md") is .Some(.Traversal)
+    assert path_error("a\\b.md") is .Some(.Backslash)
+    assert path_error("a\u{0}b.md") is .Some(.Nul)
+    assert path_error("a\nb.md") is .Some(.Control)
+    assert path_error("a//b.md") is .Some(.EmptySegment)
+    assert path_error("a/") is .Some(.EmptySegment)
+    assert path_error("a.txt") is .Some(.NotMarkdown)
+    assert path_error(".md") is .Some(.NotMarkdown)
+    assert path_error("a.MD") is .Some(.NotMarkdown)
+    assert path_error("a.md/") is .Some(.EmptySegment)
+}
+
+test "8 literal entities stay literal in the buffer and spans" {
+    let src: str = "AT&amp;T &#x27;q&#x27; &copy; 2026\n\n# R&amp;D\n"
+    let n: Note = Note.new(src.clone())
+    assert n.text == src && n.joined() == src && n.check()
+    assert n.block_count() == 2u64
+    n.activate_block(0u64)
+    assert n.edit_active_block("AT&amp;T &#x27;q&#x27; &copy; 2027\n\n")
+    n.deactivate_block()
+    assert n.text == "AT&amp;T &#x27;q&#x27; &copy; 2027\n\n# R&amp;D\n"
+    let html: str = md.to_html_with(src, md.Options.gfm())
+    assert html.contains("&amp;") && html.contains("\u{a9}") && html.contains("'q'")
+    assert html != src
+}
+
+test "wikilinks: target, alias, heading, invalid" {
+    let s: str = "x [[a]] y [[b|Bee]] [[c#H1]] [[d#H|D]] [[]] [[#only]] [[bad\nx]] [[u\u{e9}]]"
+    let l: Vec<WikiLink> = find_wikilinks(s)
+    assert l.len() == 6u64
+    let a: WikiLink = l[0u64]
+    let v: view str = s[a.target_start..a.target_end]
+    assert v == "a" && !a.has_alias && !a.has_heading
+    assert s[a.start..a.end] == "[[a]]"
+    let b: WikiLink = l[1u64]
+    assert s[b.target_start..b.target_end] == "b" && b.has_alias && s[b.alias_start..b.alias_end] == "Bee"
+    let c: WikiLink = l[2u64]
+    assert s[c.target_start..c.target_end] == "c" && c.has_heading && s[c.heading_start..c.heading_end] == "H1"
+    let d: WikiLink = l[3u64]
+    assert s[d.heading_start..d.heading_end] == "H" && s[d.alias_start..d.alias_end] == "D"
+    let o: WikiLink = l[4u64]
+    assert o.target_start == o.target_end && s[o.heading_start..o.heading_end] == "only"
+    assert find_wikilinks("[[a").len() == 0u64 && find_wikilinks("[[a]").len() == 0u64
+}

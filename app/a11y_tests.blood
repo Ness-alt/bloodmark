@@ -1,0 +1,51 @@
+namespace app
+
+priv fn side_id(k: str) -> ui.Id { ui.key("root").child("body").child("side").child("files").child(k) }
+
+priv fn a11y_state() -> State {
+    let s = State.new()
+    s.files = ["a.md", "rock_world/minerals/almandine.md", "rock_world/minerals/zircon.md", "rock_world/top.md"]
+    s.open = ["rock_world", "rock_world/minerals"]
+    s.note = core.Note.new("# Title\n\npara one\npara two\n")
+    s.has_note = true
+    s.cur = "rock_world/minerals/almandine.md"
+    s.rebuild()
+    s
+}
+
+priv fn shot(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+test "A11Y editor lines are named 'Line n of m, <Kind> block'; an empty line is named via its value, not drawn" {
+    let s = a11y_state()
+    s.activate(1u64)
+    assert s.lines.len() == 2u64
+    assert line_label(s, 0u64) == "Line 1 of 2, Paragraph block"
+    let w = shot(s)
+    assert w.a11y.speak(line_id(1u64)) == "Line 2 of 2, Paragraph block, text field, para two"
+    s.lines[1] = ui.TextField { value: "" }
+    let w2 = shot(s)
+    // Blank label: nothing is drawn as placeholder; the name lives in the a11y value.
+    assert w2.a11y.speak(line_id(1u64)) == "text field, Line 2 of 2, Paragraph block"
+    let s2 = a11y_state()
+    s2.activate(0u64)
+    assert line_label(s2, 0u64) == "Line 1 of 1, Heading block"
+}
+
+test "A11Y sidebar rows are named without glyphs or indent; folders expose expanded, the open note selected" {
+    let s = a11y_state()
+    let w = shot(s)
+    assert w.a11y.speak(side_id("f1")) == "button, rock_world, expanded"
+    assert w.a11y.speak(side_id("f2")) == "button, minerals, expanded"
+    assert w.a11y.speak(side_id("f3").child("b")) == "button, almandine.md, selected"
+    assert w.a11y.speak(side_id("f4")) == "button, zircon.md"
+    assert w.a11y.speak(side_id("f0")) == "button, a.md"
+    s.open = ["rock_world/minerals"]
+    let w2 = shot(s)
+    assert w2.a11y.speak(side_id("f1")) == "button, rock_world"
+    assert w2.a11y.speak(ui.key("root").child("top").child("tb").child("side")) == "Sidebar, button, Toggle sidebar"
+}

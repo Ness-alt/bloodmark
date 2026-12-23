@@ -1,0 +1,49 @@
+/// Text of up to 23 bytes is stored inline in a `str`, so everyday results never touch the heap.
+namespace humanize.tests
+
+@budget(max_heap_allocs: 0)
+priv fn everyday_text() -> u64 {
+    let now = std.time.Timestamp { ns: 1_800_000_000_000_000_000 }
+    let then = std.time.Timestamp { ns: 1_799_999_800_000_000_000 }
+    let short = humanize.DurationOptions { style: .Short }
+    humanize.comma(-1_234_567).len()
+        + humanize.ordinal(1_234).len()
+        + humanize.compact(1_234_567).len()
+        + humanize.bytes(1_234_567).len()
+        + humanize.bytes_binary(1_234_567).len()
+        + humanize.relative(then, now).len()
+        + humanize.duration(std.time.seconds(7_500)).len()
+        + humanize.duration_with(std.time.seconds(7_500), short).len()
+        + humanize.plural(1_234, "file").len()
+        + humanize.metric(0.0047, "A").len()
+        + humanize.clock(std.time.seconds(7_509)).len()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn everyday_parsing() -> u64 fails { Malformed, std.Overflow } {
+    humanize.parse_bytes("1,234.5 MiB")? + humanize.parse_duration("2 hours, 5 minutes")?.ns.to_u64()
+        + humanize.parse_compact("3.4 million")?.to_u64()
+}
+
+test "everyday results do not allocate" {
+    assert everyday_text() == 10 + 7 + 4 + 6 + 7 + 13 + 18 + 5 + 11 + 6 + 7
+}
+
+test "parsing does not allocate" {
+    assert everyday_parsing()? == 1_294_467_072 + 7_500_000_000_000 + 3_400_000
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rejects_duration(s: str) -> bool {
+    try {
+        let _ = humanize.parse_duration(s)?
+        false
+    } catch {
+        Malformed { at } => at == 1,
+        std.Overflow {} => false,
+    }
+}
+
+test "rejecting an oversized duration unit does not allocate" {
+    assert rejects_duration("1ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+}

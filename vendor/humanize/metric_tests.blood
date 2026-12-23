@@ -1,0 +1,47 @@
+/// Tests for `metric`.
+namespace humanize.tests
+
+test "metric picks the prefix that fits" {
+    assert humanize.metric(1_500.0, "V") == "1.5 kV"
+    assert humanize.metric(0.000_000_22, "F") == "220 nF"
+    assert humanize.metric(0.0047, "A") == "4.7 mA"
+    assert humanize.metric(2_400_000_000.0, "Hz") == "2.4 GHz"
+    assert humanize.metric(5.0, "m") == "5 m"
+    assert humanize.metric(0.000_015, "s") == "15 µs"
+    assert humanize.metric(-1_500.0, "V") == "-1.5 kV"
+}
+
+test "metric keeps three significant digits" {
+    assert humanize.metric(1_234.56, "W") == "1.23 kW"
+    assert humanize.metric(12_345.6, "W") == "12.3 kW"
+    assert humanize.metric(123_456.0, "W") == "123 kW"
+    assert humanize.metric(999.4, "W") == "999 W"
+}
+
+test "metric moves to the next prefix when rounding reaches it" {
+    assert humanize.metric(999.9, "W") == "1 kW"
+    assert humanize.metric(0.999_9, "W") == "1 W"
+}
+
+test "metric handles zero, no unit and values that are not numbers" {
+    assert humanize.metric(0.0, "V") == "0 V"
+    assert humanize.metric(-0.0, "V") == "0 V"
+    assert humanize.metric(1_500.0, "") == "1.5 k"
+    assert humanize.metric(5.0, "") == "5"
+    assert humanize.metric(std.f64.NAN, "V") == "NaN V"
+    assert humanize.metric(std.f64.INFINITY, "V") == "inf V"
+}
+
+test "metric writes the digits out past the last prefix" {
+    assert humanize.metric(1.0e30, "g") == "1 Qg"
+    assert humanize.metric(1.25e37, "g") == "12,500,000 Qg"
+    assert humanize.metric(1.0e-30, "g") == "1 qg"
+    assert humanize.metric(1.25e-32, "g") == "0.0125 qg"
+}
+
+test "metric options change the digits and padding" {
+    assert humanize.metric_with(1_234.56, "W", humanize.MetricOptions { digits: 5 }) == "1.2346 kW"
+    assert humanize.metric_with(234.0, "W", humanize.MetricOptions { digits: 1 }) == "200 W"
+    assert humanize.metric_with(1_500.0, "V", humanize.MetricOptions { keep_zeros: true }) == "1.50 kV"
+    assert humanize.metric_with(5.0, "V", humanize.MetricOptions { keep_zeros: true }) == "5.00 V"
+}

@@ -1,0 +1,53 @@
+/// Counted nouns and lists.
+namespace humanize
+
+/// Choices for [[list_with]].
+@derive(Eq, Show)
+pub struct ListOptions {
+    /// The word before the last item.
+    pub word: str = "and"
+    /// Puts a comma before `word` when there are three or more items: `a, b, and c`.
+    pub final_comma: bool = false
+}
+
+/// `n` and the noun it counts, adding an `s` unless `n` is 1: `1 file`, `1,234 files`. For nouns
+/// with another plural, use [[plural_with]].
+pub fn plural(n: u64, noun: str) -> str {
+    let out = ""
+    push_plural(mut out, n, noun)
+    out
+}
+
+/// `n` and `one` or `many`: `1 child`, `3 children`.
+pub fn plural_with(n: u64, one: str, many: str) -> str {
+    "${comma_u64(n)} ${if n == 1 { one } else { many }}"
+}
+
+/// `items` as they'd read in a sentence: `Ada, Bo and Cam`. No items is an empty string.
+pub fn list(items: [str]) -> str { list_with(items, ListOptions {}) }
+
+/// [[list]] with another joining word or a final comma: `tea, coffee, or water`.
+pub fn list_with(items: [str], options: ListOptions) -> str {
+    let out = ""
+    let count = items.len()
+    for i in 0..count {
+        if i > 0 {
+            let last = i + 1 == count
+            if !last || (options.final_comma && count > 2) { out.push(",") }
+            out.push(" ")
+            if last {
+                out.push(options.word)
+                out.push(" ")
+            }
+        }
+        out.push(items[i])
+    }
+    out
+}
+
+priv fn push_plural(mut out: str, n: u64, noun: str) {
+    push_comma(mut out, n)
+    out.push(" ")
+    out.push(noun)
+    if n != 1 { out.push("s") }
+}

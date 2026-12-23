@@ -1,0 +1,138 @@
+/// Plain numbers: thousands separators, ordinals and compact forms.
+namespace humanize
+
+/// Choices for [[compact_with]].
+@derive(Copy, Eq, Show)
+pub struct CompactOptions {
+    /// `1.2M` or `1.2 million`.
+    pub style: Style = .Short
+    /// The most decimals to show, up to [[MAX_DECIMALS]].
+    pub decimals: u8 = 1
+    /// Pads scaled numbers to `decimals` places, as in `1.0M`. Unscaled integers stay unpadded.
+    pub keep_zeros: bool = false
+}
+
+priv const SHORT_NAMES: [str; 5] = ["", "K", "M", "B", "T"]
+priv const LONG_NAMES: [str; 7] = [
+    "", " thousand", " million", " billion", " trillion", " quadrillion", " quintillion",
+]
+
+/// `n` with a comma every three digits: `1234567` is `1,234,567`.
+pub fn comma(n: i64) -> str {
+    let out = sign(n < 0)
+    push_comma(mut out, magnitude(n))
+    out
+}
+
+/// [[comma]] for unsigned numbers, up to `18,446,744,073,709,551,615`.
+pub fn comma_u64(n: u64) -> str {
+    let out = ""
+    push_comma(mut out, n)
+    out
+}
+
+/// `x` rounded to exactly `decimals` places, with commas in the whole part: `1234.5` to two places
+/// is `1,234.50`. A result that rounds to zero has no minus sign. NaN and the infinities read
+/// `NaN`, `inf` and `-inf`.
+pub fn comma_f64(x: f64, decimals: u8) -> str requires decimals <= MAX_DECIMALS {
+    if x != x { return "NaN" }
+    if !x.is_finite() { return if x < 0.0 { "-inf" } else { "inf" } }
+    let digits = ""
+    std.text.push_f64(mut digits, std.f64.abs(x), decimals)
+    let bytes: [u8] = digits
+    let nonzero = false
+    let point = bytes.len()
+    for i in 0..bytes.len() {
+        if bytes[i] == '.' { point = i } else if bytes[i] != '0' { nonzero = true }
+    }
+    let out = sign(x < 0.0 && nonzero)
+    push_grouped(mut out, digits[0..point])
+    out.push(digits[point..digits.len()])
+    out
+}
+
+/// `n` with its English suffix: `1st`, `22nd`, `113th`, `1,234th`.
+pub fn ordinal(n: u64) -> str {
+    let out = comma_u64(n)
+    let teen = n % 100 >= 11 && n % 100 <= 13
+    let last = n % 10
+    out.push(if teen { "th" } else if last == 1 { "st" } else if last == 2 { "nd" } else if last == 3 { "rd" } else { "th" })
+    out
+}
+
+/// `n` shortened to one decimal and a letter: `1234` is `1.2K` and `3400000` is `3.4M`. Trillions
+/// are the largest unit; see [[compact_with]] for words and other precisions.
+pub fn compact(n: i64) -> str { compact_with(n, CompactOptions {}) }
+
+/// [[compact]] with a choice of style and decimals. The long style goes up to quintillions.
+/// Rounding can produce a number outside the `i64` range. Use 18 places for an exact
+/// round trip through [[parse_compact]] in either style.
+pub fn compact_with(n: i64, options: CompactOptions) -> str requires options.decimals <= MAX_DECIMALS {
+    let top: u64 = match options.style {
+        .Short => SHORT_NAMES.len() - 1,
+        .Long => LONG_NAMES.len() - 1,
+    }
+    let scaled = scale(magnitude(n), 1_000, top, options.decimals)
+    let out = sign(n < 0)
+    push_scaled(mut out, scaled, options.decimals, options.keep_zeros)
+    out.push(match options.style {
+        .Short => SHORT_NAMES[scaled.unit],
+        .Long => LONG_NAMES[scaled.unit],
+    })
+    out
+}
+
+/// Reads a number such as `950`, `1.2K`, `-3.4 million` or `10k`, in any case. Letters go up to `T`
+/// and words up to `quintillion`. A fraction left over is dropped.
+///
+/// Fails `Malformed` at the first byte that doesn't fit, and `std.Overflow` outside the `i64` range.
+pub fn parse_compact(s: str) -> i64 fails { Malformed, std.Overflow } {
+    let input: [u8] = s
+    let (negative, at) = scan_sign(input, skip_spaces(input, 0))
+    let quantity = scan_quantity(input, at)?
+    let start = skip_spaces(input, quantity.end)
+    let end = skip_letters(input, start)
+    let size = compact_unit(s[start..end]) ?? fail Malformed { at: start }
+    let rest = skip_spaces(input, end)
+    if rest < input.len() { fail Malformed { at: rest } }
+    with_sign(times(quantity, input, size)?, negative)?
+}
+
+/// What one of the unit `name`, such as `k` or `Million`, stands for. No name is 1.
+priv fn compact_unit(name: str) -> Option<u64> {
+    let size: u64 = 1
+    for i in 0..LONG_NAMES.len() {
+        if i > 0 { size *= 1_000 }
+        let letter = i < SHORT_NAMES.len() && std.text.eq_ignore_ascii_case(name, SHORT_NAMES[i])
+        if letter || (i > 0 && std.text.eq_ignore_ascii_case(name, LONG_NAMES[i].trim())) { return .Some(size) }
+    }
+    .None
+}
+
+/// The distance of `n` from zero; `std.i64.MIN` has one too.
+priv fn magnitude(n: i64) -> u64 {
+    if n < 0 { (-(n + 1)).to_u64() + 1 } else { n.to_u64() }
+}
+
+priv fn sign(negative: bool) -> str { if negative { "-" } else { "" } }
+
+priv fn push_comma(mut out: str, n: u64) {
+    if n < 1_000 {
+        std.text.push_u64(mut out, n)
+        return
+    }
+    let digits = ""
+    std.text.push_u64(mut digits, n)
+    push_grouped(mut out, digits)
+}
+
+/// Appends ASCII `digits` with a comma before every group of three.
+priv fn push_grouped(mut out: str, digits: str) {
+    let at = digits.len() % 3
+    out.push(digits[0..at])
+    while at < digits.len() {
+        if at > 0 { out.push(",") }
+        out.push(digits[at..at + 3])
+        at += 3
+    }
+}

@@ -1,0 +1,61 @@
+namespace app
+
+test "P1 GFM table renders as a header row plus body rows with the separator dropped" {
+    let out: Vec<RLine> = []
+    render_block("| a | b \\| c |\n|---|:-:|\n| 1 | 2 |\n| x | y |\n", 0u64, [], mut out)
+    assert out.len() == 3u64
+    assert out[0u64].kind is .Table && out[0u64].level == 1u8
+    assert out[1u64].kind is .Table && out[1u64].level == 0u8
+    let h: Vec<str> = table_cells(out[0u64].text.clone())
+    assert h.len() == 2u64 && h[0u64] == "a" && h[1u64] == "b | c"
+    let r: Vec<str> = table_cells(out[2u64].text.clone())
+    assert r.len() == 2u64 && r[0u64] == "x" && r[1u64] == "y"
+    let e: Vec<str> = table_cells("a|b|")
+    assert e.len() == 2u64 && e[0u64] == "a" && e[1u64] == "b"
+    let m: Vec<str> = table_cells("| \u{e9} | |")
+    assert m.len() == 2u64 && m[0u64] == "\u{e9}" && m[1u64] == ""
+}
+
+test "P2 frontmatter renders as key: value strip lines" {
+    let n: core.Note = core.Note.new("---\ntitle: x\ntags: [a]\n---\n# H\n")
+    let rl: Vec<RLine> = render_note(n, [])
+    assert rl.len() == 3u64
+    assert rl[0u64].kind is .Front && rl[0u64].text == "title: x"
+    assert rl[1u64].kind is .Front && rl[1u64].text == "tags: [a]"
+    assert rl[2u64].kind is .Heading && rl[2u64].block == 1u64
+}
+
+priv fn p3_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_pure(mut st, move mm)
+    c
+}
+
+test "P3 draw builds headless with a frontmatter strip, a table and the editor panel" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = State.new()
+        s.note = core.Note.new("---\ntitle: x\n---\n| a | b |\n|---|---|\n| 1 | 2 |\n")
+        s.has_note = true
+        s.cur = "t.md"
+        s.rebuild()
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.slab.shown.find(ui.key("root").child("body").child("main").child("doc").child("fm0")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("body").child("main").child("doc").child("l2")) is .Some(_)
+        ui.dispatch_with(mut w, mut s, Msg.Activate(1u64), draw, p3_on)
+        assert s.act && s.lines.len() == 3u64
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.slab.shown.find(line_id(0u64)) is .Some(_)
+    }
+}
+
+test "P4 Msg.Activate through update mounts the block (is_pure routing)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = State.new()
+        s.note = core.Note.new("# H\n\npara\n")
+        s.has_note = true
+        s.rebuild()
+        update(mut s, Msg.Activate(1u64))
+        assert s.act && s.act_ix == 1u64 && s.lines.len() == 1u64 && s.lines[0u64].value == "para"
+    }
+}

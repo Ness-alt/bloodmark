@@ -1,0 +1,234 @@
+namespace mrkdwn
+
+/// Spaces and tabs, and at most one line ending among them.
+@inline(always) @overflow(wrap)
+priv fn skip_spnl(text: [u8], from: u64, b: u64) -> u64 {
+    let at = from
+    while at < b && blank(text[at]) { at += 1 }
+    if at < b && text[at] == '\n' {
+        at += 1
+        while at < b && blank(text[at]) { at += 1 }
+    }
+    at
+}
+
+@derive(Copy)
+priv struct Range { a: u64, b: u64, end: u64 }
+
+priv const NO_RANGE: Range = Range { a: 0, b: 0, end: NONE }
+
+/// A link destination: its content, and where it ends (`NONE` when there is none).
+@overflow(wrap)
+priv fn link_dest(text: [u8], from: u64, b: u64) -> Range {
+    if from < b && text[from] == '<' {
+        let j = from + 1
+        while j < b {
+            let c = text[j]
+            if c == '>' { return Range { a: from + 1, b: j, end: j + 1 } }
+            if c == '\n' || c == '<' { return NO_RANGE }
+            if c == '\\' && j + 1 < b && is(text[j + 1], C_PUNCT) { j += 1 }
+            j += 1
+        }
+        return NO_RANGE
+    }
+    let depth: u64 = 0
+    let j = from
+    while j < b {
+        let c = text[j]
+        if c == '\\' && j + 1 < b && is(text[j + 1], C_PUNCT) {
+            j += 1
+        } else if c == '(' {
+            depth += 1
+            if depth > 32 { return NO_RANGE }
+        } else if c == ')' {
+            if depth == 0 { break }
+            depth -= 1
+        } else if c <= ' ' || c == 0x7f {
+            break
+        }
+        j += 1
+    }
+    if depth != 0 { NO_RANGE } else { Range { a: from, b: j, end: j } }
+}
+
+@overflow(wrap)
+priv fn link_title(text: [u8], from: u64, b: u64, mut memo: [u64; 6]) -> u64 {
+    if from >= b { return NONE }
+    let open = text[from]
+    let close: u8 = if open == '(' { ')' } else { open }
+    if open != '"' && open != '\'' && open != '(' { return NONE }
+    let which: u64 = if open == '"' { M_DQUOTE } else { M_SQUOTE }
+    if open != '(' && from + 1 >= memo[which] { return NONE }
+    let j = from + 1
+    while j < b {
+        let c = text[j]
+        if c == close { return j + 1 }
+        if c == '\\' && j + 1 < b && is(text[j + 1], C_PUNCT) { j += 1 } else if c == '(' && close == ')' { return NONE }
+        j += 1
+    }
+    if open != '(' { memo[which] = from + 1 }
+    NONE
+}
+
+/// `[label]` at `from`: up to 999 characters with no unescaped bracket.
+@overflow(wrap)
+priv fn link_label(text: [u8], from: u64, b: u64) -> Range {
+    if from >= b || text[from] != '[' { return NO_RANGE }
+    let j = from + 1
+    let chars: u64 = 0
+    while j < b && chars <= 999 {
+        let c = text[j]
+        if c == ']' { return Range { a: from + 1, b: j, end: j + 1 } }
+        if c == '[' { return NO_RANGE }
+        if c == '\\' && j + 1 < b && is(text[j + 1], C_PUNCT) { j += 1; chars += 1 }
+        if (c & 0xc0) != 0x80 { chars += 1 }
+        j += 1
+    }
+    NO_RANGE
+}
+
+// The bytes that end a run a URL keeps as it is: what needs encoding, and parentheses.
+priv const URL_LO: [u8; 32] = [
+    0x13, 0x01, 0x03, 0x01, 0x01, 0x01, 0x03, 0x03, 0x03, 0x03, 0x01, 0x29, 0x2d, 0x29, 0x0d, 0x21,
+    0x13, 0x01, 0x03, 0x01, 0x01, 0x01, 0x03, 0x03, 0x03, 0x03, 0x01, 0x29, 0x2d, 0x29, 0x0d, 0x21,
+]
+priv const URL_HI: [u8; 32] = [
+    1, 1, 2, 4, 0, 8, 16, 32, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 2, 4, 0, 8, 16, 32, 1, 1, 1, 1, 1, 1, 1, 1,
+]
+
+/// The end of the plain URL bytes from `from` on. The newline after `text[..b]` ends them at most
+/// 32 bytes late.
+@inline(always) @overflow(wrap)
+priv fn plain_url(text: [u8], from: u64) -> u64 {
+    let lo_t = std.simd.u8x32.load(URL_LO, 0)
+    let hi_t = std.simd.u8x32.load(URL_HI, 0)
+    let at = from
+    while true {
+        let v = std.simd.u8x32.load(text, at)
+        let class = std.simd.u8x32.swizzle(lo_t, v & std.simd.u8x32.splat(15)) & std.simd.u8x32.swizzle(hi_t, v >> std.simd.u8x32.splat(4))
+        let w = (class != std.simd.u8x32.splat(0)).bitmask()
+        if w != 0 { return at + w.trailing_zeros().to_u64() }
+        at += 32
+    }
+    at
+}
+
+/// Marks a destination that needs no encoding, in place of its end.
+priv const PLAIN: u64 = 0
+
+/// The `(destination "title")` of an inline link.
+@derive(Copy)
+priv struct Tail { end: u64, dest: Range, title: Range }
+
+/// Reads the tail whose `(` is at `from`. `end` is `NONE` when there is none, and `title.end` is
+/// `NONE` when there is no title.
+@overflow(wrap)
+priv fn link_tail(text: [u8], from: u64, b: u64, mut memo: [u64; 6]) -> Tail {
+    // Nearly every link is `(plain-url)`.
+    let e = plain_url(text, from + 1)
+    if e < b && text[e] == ')' { return Tail { end: e + 1, dest: Range { a: from + 1, b: e, end: PLAIN }, title: NO_RANGE } }
+    let none = Tail { end: NONE, dest: NO_RANGE, title: NO_RANGE }
+    let dest = link_dest(text, skip_spnl(text, from + 1, b), b)
+    if dest.end == NONE { return none }
+    let k = dest.end
+    if k < b && text[k] == ')' { return Tail { end: k + 1, dest, title: NO_RANGE } }
+    k = skip_spnl(text, k, b)
+    let title = NO_RANGE
+    if k > dest.end {
+        let e = link_title(text, k, b, mut memo)
+        if e != NONE {
+            title = Range { a: k + 1, b: e - 1, end: e }
+            k = skip_spnl(text, e, b)
+        }
+    }
+    if k < b && text[k] == ')' { Tail { end: k + 1, dest, title } } else { none }
+}
+
+priv const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+@inline(always) @overflow(wrap)
+priv fn put_href_byte(c: u8, mut out: [u8], o: u64) -> u64 {
+    if is(c, C_HREF) {
+        out[o] = c
+        return o + 1
+    }
+    if c == '&' { return put_escape(mut out, o, c) }
+    if c == '\'' {
+        // &#x27;
+        std.bytes.store_u64_le_slice(mut out, o, 0x3b37_3278_2326)
+        return o + 6
+    }
+    out[o] = '%'
+    out[o + 1] = HEX[(c >> 4).to_u64()]
+    out[o + 2] = HEX[(c & 15).to_u64()]
+    o + 3
+}
+
+/// Writes a destination as an attribute value: escapes and entities resolved, then
+/// percent-encoded as cmark does.
+@overflow(wrap)
+priv fn put_href(text: [u8], from: u64, to: u64, mut out: [u8], o0: u64) -> u64 {
+    let at = from
+    let o = o0
+    while at < to {
+        let c = text[at]
+        if c == '\\' && at + 1 < to && is(text[at + 1], C_PUNCT) {
+            o = put_href_byte(text[at + 1], mut out, o)
+            at += 2
+            continue
+        }
+        if c == '&' {
+            let e = entity(text, at, to)
+            if e.len != 0 {
+                let bytes = e.bytes
+                for _ in 0u64..e.n {
+                    o = put_href_byte((bytes & 255).to_u8(), mut out, o)
+                    bytes >>= 8
+                }
+                at += e.len
+                continue
+            }
+        }
+        o = put_href_byte(c, mut out, o)
+        at += 1
+    }
+    o
+}
+
+@inline(always)
+priv fn put_dest(text: [u8], dest: Range, mut out: [u8], o: u64) -> u64 {
+    if dest.end == PLAIN { copy(text, dest.a, dest.b, mut out, o) } else { put_href(text, dest.a, dest.b, mut out, o) }
+}
+
+/// Writes a title or info string: escapes and entities resolved, then escaped for HTML. A later
+/// line's indentation is dropped.
+@overflow(wrap)
+priv fn put_plain(text: [u8], from: u64, to: u64, mut out: [u8], o0: u64) -> u64 {
+    let at = from
+    let o = o0
+    while at < to {
+        let c = text[at]
+        at += 1
+        if c == '&' {
+            let e = entity(text, at - 1, to)
+            if e.len != 0 {
+                o = put_entity(e, mut out, o)
+                at += e.len - 1
+                continue
+            }
+        }
+        if c == '\\' && at < to && is(text[at], C_PUNCT) {
+            c = text[at]
+            at += 1
+        }
+        if c == '<' || c == '>' || c == '&' || c == '"' {
+            o = put_escape(mut out, o, c)
+        } else {
+            out[o] = c
+            o += 1
+            if c == '\n' { at = skip_blanks(text, at) }
+        }
+    }
+    o
+}

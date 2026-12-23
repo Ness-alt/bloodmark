@@ -1,0 +1,249 @@
+namespace mrkdwn
+
+/// Which inline parser a paragraph takes. Tests use `Full` to check one against the other.
+@derive(Copy, Eq)
+priv enum Mode { Auto, Full }
+
+/// Memory for rendering, kept between documents.
+priv struct Sink {
+    out: Vec<u8>
+    full: Full
+    joined: Vec<u8>
+    joined_text: Vec<u8>
+    joined_masks: Vec<Mask>
+    /// Whether each enclosing list is tight. A block quote is not.
+    tight: Vec<bool>
+    mode: Mode = .Auto
+}
+
+priv fn sink_new() -> Sink { Sink { out: [], full: full_new(), joined: [], joined_text: [], joined_masks: [], tight: [] } }
+
+/// Renders `text[a..b]` with the one-pass renderer, or with the full parser where that gives up.
+@overflow(wrap)
+priv fn put_inlines(text: [u8], m: [Mask], a: u64, b: u64, mut refs: Refs, mut out: Vec<u8>, o: u64, mut full: Full, mode: Mode) -> u64 {
+    if a >= b { return o }
+    ensure(mut out, o + (b - a) * 12 + 1024)
+    if mode == .Auto {
+        let e = inlines(text, m, a, b, mut out, o, mut refs)
+        while e == GROW {
+            let size = out.len()
+            ensure(mut out, size + size)
+            e = inlines(text, m, a, b, mut out, o, mut refs)
+        }
+        if e != FULL { return e }
+    }
+    tokenize(text, m, a, b, mut refs, mut full)
+    let e = put_tokens(text, refs, full, mut out, o)
+    ensure(mut out, e + 256)
+    e
+}
+
+/// A block's content, wherever its lines are.
+@inline(always) @overflow(wrap)
+priv fn put_leaf(text: [u8], m: [Mask], block: Block, spans: [Span], mut refs: Refs, mut s: Sink, o: u64) -> u64 {
+    if (block.head & F_SPANS) == 0 {
+        return put_inlines(text, m, block.range & 0xffff_ffff, block.range >> 32, mut refs, mut s.out, o, mut s.full, s.mode)
+    }
+    let len = join_spans(text, spans, block.range & 0xffff_ffff, block.range >> 32, mut s.joined)
+    let need = len + 2 * PAD
+    ensure(mut s.joined_text, need)
+    if s.joined_masks.len() < (need >> 6) + 2 { s.joined_masks = std.Vec.filled((need >> 6) * 2 + 2, NO_MASK) }
+    let _ = scan(s.joined.view_of()[0..len], mut s.joined_text, mut s.joined_masks)
+    put_inlines(s.joined_text, s.joined_masks, 0, len, mut refs, mut s.out, o, mut s.full, s.mode)
+}
+
+@inline(always) @overflow(wrap)
+priv fn put_spans(text: [u8], spans: [Span], a: u64, b: u64, code: bool, mut out: Vec<u8>, o0: u64) -> u64 {
+    let o = o0
+    for i in a..b {
+        let s = spans[i]
+        let from = s.a.to_u64()
+        let to = s.b.to_u64()
+        ensure(mut out, o + (to - from) * 6 + 256)
+        std.bytes.store_u32_le_slice(mut out, o, 0x2020_2020)
+        o += s.pad.to_u64()
+        o = if code { escape(text, from, to, mut out, o) } else { copy(text, from, to, mut out, o) }
+        out[o] = '\n'
+        o += 1
+    }
+    o
+}
+
+/// Writes ` class="language-…"` for the info string from `from` on, if it has a first word.
+@overflow(wrap)
+priv fn put_language(text: [u8], from: u64, mut s: Sink, o0: u64) -> u64 {
+    let a = skip_blanks(text, from)
+    let e = a
+    let odd = false
+    while text[e] != '\n' {
+        let c = text[e]
+        // An entity can stand for a space, so what it says comes first.
+        if c == '\\' || c == '&' { odd = true }
+        if is(c, C_WS) && !odd { break }
+        e += 1
+    }
+    if e == a { return o0 }
+    ensure(mut s.out, o0 + (e - a) * 6 + 256)
+    put(mut s.out, o0, T_LANG)
+    let o = o0 + T_LANG_LEN
+    s.out[o] = '-'
+    o += 1
+    let start = o
+    if odd {
+        o = put_plain(text, a, trim_end(text, a, e), mut s.out, o)
+        // Escapes hold no blanks, so the word ends at the first one here too.
+        let i = start
+        while i < o && !is(s.out[i], C_WS) { i += 1 }
+        o = i
+        if o == start { return o0 }
+    } else {
+        o = escape(text, a, e, mut s.out, o)
+    }
+    s.out[o] = '"'
+    o + 1
+}
+
+@overflow(wrap)
+priv fn put_number(n: u64, mut out: [u8], o: u64) -> u64 {
+    let digits: u64 = 1
+    let x = n
+    while x >= 10 { x = x / 10; digits += 1 }
+    x = n
+    let i = digits
+    while i > 0 {
+        i -= 1
+        out[o + i] = (x % 10).to_u8() + '0'
+        x = x / 10
+    }
+    o + digits
+}
+
+/// Renders the block list. The HTML is `out[1..end]`; `out[0]` is a newline that saves the first
+/// block from asking whether anything came before it.
+@overflow(wrap)
+priv fn render(text: [u8], m: [Mask], list: [Block], spans: [Span], mut refs: Refs, mut s: Sink) -> u64 {
+    ensure(mut s.out, 4096)
+    s.out[0] = '\n'
+    s.tight.clear()
+    let tight = false
+    let o: u64 = 1
+    for i in 0..list.len() {
+        let block = list[i]
+        let kind = block.head & 255
+        let a = block.range & 0xffff_ffff
+        let b = block.range >> 32
+        if s.out.len() < o + 512 { ensure(mut s.out, o + 512) }
+        if kind == PARA {
+            if tight {
+                o = put_leaf(text, m, block, spans, mut refs, mut s, o)
+                continue
+            }
+            s.out[o] = '\n'
+            if s.out[o - 1] != '\n' { o += 1 }
+            put(mut s.out, o, T_P)
+            o = put_leaf(text, m, block, spans, mut refs, mut s, o + T_P_LEN)
+            put(mut s.out, o, T_P_END)
+            o += T_P_END_LEN
+            continue
+        }
+        if kind == ITEM {
+            put(mut s.out, o, T_LI)
+            o += T_LI_LEN
+            continue
+        }
+        if kind == END_ITEM {
+            put(mut s.out, o, T_LI_END)
+            o += T_LI_END_LEN
+            continue
+        }
+        // Every other block starts on a line of its own.
+        s.out[o] = '\n'
+        if s.out[o - 1] != '\n' { o += 1 }
+        match kind {
+            HEADING => {
+                let level = (block.head >> 8) & 255
+                std.bytes.store_u32_le_slice(mut s.out, o, 0x3e30_683c + (level << 16).to_u32())
+                o = put_leaf(text, m, block, spans, mut refs, mut s, o + 4)
+                std.bytes.store_u64_le_slice(mut s.out, o, 0x0a3e_3068_2f3c + (level << 24))
+                o += 6
+            }
+            CODE => {
+                put(mut s.out, o, T_PRE)
+                o += T_PRE_LEN
+                if (block.head >> 32) != 0 { o = put_language(text, block.head >> 32, mut s, o) }
+                s.out[o] = '>'
+                o += 1
+                if (block.head & F_SPANS) != 0 {
+                    o = put_spans(text, spans, a, b, true, mut s.out, o)
+                } else {
+                    ensure(mut s.out, o + (b - a) * 6 + 256)
+                    o = escape(text, a, b, mut s.out, o)
+                }
+                put(mut s.out, o, T_PRE_END)
+                o += T_PRE_END_LEN
+            }
+            HTML => {
+                if (block.head & F_SPANS) != 0 {
+                    o = put_spans(text, spans, a, b, false, mut s.out, o)
+                } else {
+                    ensure(mut s.out, o + (b - a) + 256)
+                    o = copy(text, a, b, mut s.out, o)
+                }
+            }
+            RULE => {
+                put(mut s.out, o, T_HR)
+                o += T_HR_LEN
+            }
+            QUOTE => {
+                put(mut s.out, o, T_QUOTE)
+                o += T_QUOTE_LEN
+                s.tight.push(tight)
+                tight = false
+            }
+            END_QUOTE => {
+                put(mut s.out, o, T_QUOTE_END)
+                o += T_QUOTE_END_LEN
+                tight = pop_tight(mut s.tight)
+            }
+            LIST => {
+                if (block.head & F_ORDERED) != 0 {
+                    put(mut s.out, o, T_OL)
+                    o += T_OL_LEN
+                    if a != 1 {
+                        put(mut s.out, o, T_START)
+                        o = put_number(a, mut s.out, o + T_START_LEN)
+                        s.out[o] = '"'
+                        o += 1
+                    }
+                    std.bytes.store_u16_le_slice(mut s.out, o, 0x0a3e)
+                    o += 2
+                } else {
+                    put(mut s.out, o, T_UL)
+                    o += T_UL_LEN
+                }
+                s.tight.push(tight)
+                tight = (block.head & F_LOOSE) == 0
+            }
+            END_LIST => {
+                if (block.head & F_ORDERED) != 0 {
+                    put(mut s.out, o, T_OL_END)
+                    o += T_OL_END_LEN
+                } else {
+                    put(mut s.out, o, T_UL_END)
+                    o += T_UL_END_LEN
+                }
+                tight = pop_tight(mut s.tight)
+            }
+            _ => {}
+        }
+    }
+    o
+}
+
+@overflow(wrap)
+priv fn pop_tight(mut stack: Vec<bool>) -> bool {
+    let last = stack.len() - 1
+    let t = stack[last]
+    stack.truncate(last)
+    t
+}

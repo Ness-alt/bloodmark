@@ -1,0 +1,137 @@
+namespace core
+
+/// Failures of vault I/O. Closed enum. `BadPath` = rejected by `path_error`; `Escape` = a symlink
+/// (or unresolvable link) leaves `sandbox_notes/`.
+@derive(Copy, Eq)
+pub enum VaultError { BadPath, Escape, NotFound, Exists, NotUtf8, Io }
+
+priv fn vault_root() -> str { "sandbox_notes" }
+
+priv fn full_path(rel: str) -> str { "sandbox_notes/${rel}" }
+
+priv fn is_inside(root: str, resolved: str) -> bool {
+    resolved == root || resolved.starts_with("${root}/")
+}
+
+/// Kind of the entry AT `path` itself (`lstat`: a symlink answers `Symlink`, even a dangling one).
+/// `None` means nothing stands there (NotFound / NotDir).
+priv fn entry_kind(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { VaultError } {
+    try {
+        let st: std.sys.Stat = std.sys.Fs.lstat(path)?
+        Option.Some(st.kind)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is std.sys.IoKind.NotFound || kind is std.sys.IoKind.NotDir { return Option.None }
+            fail .Io
+        }
+    }
+}
+
+/// Validate `rel`, then walk its path one prefix at a time with `lstat` (never following links).
+/// A missing prefix ends the walk. A symlink prefix, dangling or not, must resolve inside the vault
+/// root; a resolve failure counts as `Escape`. Dangling links inside the vault are refused too.
+priv fn guard(rel: str) needs { std.sys.Fs } fails { VaultError } {
+    if !is_valid_path(rel) { fail .BadPath }
+    let root: str = try { std.sys.Fs.resolve(vault_root())? } catch {
+        std.sys.IoError { .. } => fail .NotFound,
+    }
+    let cur: str = vault_root()
+    for seg in rel.split("/") {
+        cur = "${cur}/${seg}"
+        let kind: Option<std.sys.FileKind> = entry_kind(cur)?
+        let .Some(k) = kind else { break }
+        if k is std.sys.FileKind.Symlink {
+            let real: str = try { std.sys.Fs.resolve(cur)? } catch {
+                std.sys.IoError { .. } => fail .Escape,
+            }
+            if !is_inside(root, real) { fail .Escape }
+        }
+    }
+}
+
+priv fn parent_dir(rel: str) -> str {
+    let at: u64 = 0u64
+    let found: bool = false
+    for i in 0u64..rel.len() {
+        if rel.byte(i) == '/' { at = i; found = true }
+    }
+    if found { "${vault_root()}/${rel[0u64..at]}" } else { vault_root() }
+}
+
+/// Read a note's text. Validates the path and symlinks first.
+pub fn vault_read(rel: str) -> str needs { std.sys.Fs } fails { VaultError } {
+    guard(rel)?
+    try { std.sys.Fs.read_text(full_path(rel))? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is std.sys.IoKind.NotFound { fail .NotFound }
+            fail .Io
+        }
+        std.Malformed { .. } => fail .NotUtf8,
+    }
+}
+
+/// Load a note (clean, nothing active).
+pub fn vault_load(rel: str) -> Note needs { std.sys.Fs } fails { VaultError } {
+    Note.new(vault_read(rel)?)
+}
+
+priv fn list_dir(rel_dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } fails { VaultError } {
+    if depth > 8u64 { return }
+    let dir: str = if rel_dir == "" { vault_root() } else { "${vault_root()}/${rel_dir}" }
+    let entries: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is std.sys.IoKind.NotFound { fail .NotFound }
+            fail .Io
+        }
+    }
+    for e in entries {
+        let rel: str = if rel_dir == "" { e.name.clone() } else { "${rel_dir}/${e.name}" }
+        if e.kind is std.sys.FileKind.Dir {
+            list_dir(rel, depth + 1u64, mut out)?
+        } else if e.kind is std.sys.FileKind.File && is_valid_path(rel) && std.text.lower(e.name.clone()) != "agents.md" {
+            out.push(rel)
+        }
+    }
+}
+
+/// True when the `sandbox_notes/` root exists (the app shows an error screen otherwise).
+pub fn vault_present() -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(vault_root())? } catch { std.sys.IoError { .. } => false }
+}
+
+/// Sorted vault-relative paths of every regular `.md` file under `sandbox_notes/`, at most 9 directory
+/// levels deep (the root plus 8 nested levels; deeper folders are silently skipped).
+/// Symlinks (files or dirs) and non-`.md` files are skipped.
+pub fn vault_list() -> Vec<str> needs { std.sys.Fs } fails { VaultError } {
+    let out: Vec<str> = []
+    list_dir("", 0u64, mut out)?
+    out.sort()
+    out
+}
+
+/// Create a NEW note (fails `Exists` if anything stands at the path). Atomic write; returns a clean Note.
+pub fn vault_create(rel: str, move text: str) -> Note needs { std.sys.Fs } fails { VaultError } {
+    guard(rel)?
+    let there: Option<std.sys.FileKind> = entry_kind(full_path(rel))?
+    if there is .Some(_) { fail .Exists }
+    try {
+        std.sys.Fs.make_dir_all(parent_dir(rel))?
+        std.sys.Fs.write_atomic(full_path(rel), std.bytes.of_str(text))?
+    } catch {
+        std.sys.IoError { .. } => fail .Io,
+    }
+    Note.new(text)
+}
+
+/// Atomically save the note's buffer to `rel`. `dirty` clears ONLY after the write succeeded; on any
+/// failure the note stays dirty and (by `write_atomic`) the previous file is intact.
+pub fn vault_save(mut n: Note, rel: str) needs { std.sys.Fs } fails { VaultError } {
+    guard(rel)?
+    try {
+        std.sys.Fs.make_dir_all(parent_dir(rel))?
+        std.sys.Fs.write_atomic(full_path(rel), std.bytes.of_str(n.text))?
+    } catch {
+        std.sys.IoError { .. } => fail .Io,
+    }
+    n.dirty = false
+}

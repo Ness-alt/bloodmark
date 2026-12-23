@@ -1,0 +1,181 @@
+namespace app
+
+priv fn sr_seed(rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("sandbox_notes/rock")?
+    std.sys.Fs.write("sandbox_notes/${rel}", std.bytes.of_str(text))?
+}
+
+priv fn sr_state() -> State needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    sr_seed("a.md", "# A\n\nobsidian shard here\n\nanother obsidian line\n")?
+    sr_seed("rock/b.md", "# B\n\nblack OBSIDIAN glass\n")?
+    sr_seed("rock/c.md", "# C\n\nnothing relevant\n")?
+    init_state()
+}
+
+priv fn sr_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move mm {
+        .OpenHit(p, o) => { st.out.push("hit:${p}:${o}") }
+        m => { update_pure(mut st, move m) }
+    }
+    c
+}
+
+priv fn sr_scene(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+priv fn sr_press(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut s, ui.Input.Key { key, mods }, draw, sr_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn sr_hid(k: str) -> ui.Id { ui.key("root").child("body").child("side").child("hits").child(k) }
+
+priv fn sr_type(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, text: str) {
+    w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw, sr_on)
+    for i in 0u64..text.len() {
+        let ch: view str = text[i..i + 1u64]
+        w.input_with(mut s, ui.Input.Commit { text: ch.to_owned(), composed: false }, draw, sr_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+}
+
+test "SR: Cmd+Shift+F toggles search mode, Esc in the field and a second Cmd+Shift+F return to the tree" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = sr_state()?
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        sr_press(mut w, mut s, mut sh, .Char { ch: 102u32 }, ui.Mods { cmd: true, shift: true })
+        assert s.searching && s.foc_req == 4u8
+        assert w.slab.shown.find(search_id()) is .Some(_)
+        assert w.a11y.speak(search_id()) == "text field, Search vault"
+        sr_press(mut w, mut s, mut sh, .Char { ch: 70u32 }, ui.Mods { cmd: true, shift: true })
+        assert !s.searching
+        assert w.slab.shown.find(filter_id()) is .Some(_)
+        sr_press(mut w, mut s, mut sh, .Char { ch: 102u32 }, ui.Mods { cmd: true, shift: true })
+        w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw, sr_on)
+        sr_press(mut w, mut s, mut sh, .Escape, ui.Mods {})
+        assert !s.searching && s.query == "" && s.hits.len() == 0u64
+        assert w.slab.shown.find(filter_id()) is .Some(_)
+    }
+}
+
+test "SR: typed Commit events search the vault, results group by note, caret survives past 12 characters" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = sr_state()?
+        update(mut s, Msg.SearchToggle)
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        sr_type(mut w, mut s, mut sh, "obsidian")
+        assert s.query == "obsidian" && s.hits.len() == 3u64
+        let w2 = sr_scene(s)
+        assert w2.a11y.speak(sr_hid("g0")).contains("a")
+        assert w2.slab.shown.find(sr_hid("g0")) is .Some(_)
+        assert w2.slab.shown.find(sr_hid("g1")) is .None
+        assert w2.slab.shown.find(sr_hid("g2")) is .Some(_)
+        assert w2.a11y.speak(sr_hid("h0")) == "button, a, line 3: obsidian shard here"
+        assert w2.a11y.speak(sr_hid("h1")) == "button, a, line 5: another obsidian line"
+        let w3 = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh3 = ui.Window.headless(.Dark)
+        let s3 = sr_state()?
+        update(mut s3, Msg.SearchToggle)
+        let _ = w3.step_with(s3, mut sh3, ui.OutlineText {}, draw)
+        sr_type(mut w3, mut s3, mut sh3, "another obsidian line")
+        assert s3.query == "another obsidian line" && s3.hits.len() == 1u64
+        update(mut s3, Msg.Search("zzzz"))
+        let w4 = sr_scene(s3)
+        assert w4.slab.shown.find(ui.key("root").child("body").child("side").child("hits").child("none")) is .Some(_)
+    }
+}
+
+test "SR: clicking a hit sends OpenHit, which opens the note; the unsaved-changes guard still applies" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = sr_state()?
+        update(mut s, Msg.SearchToggle)
+        update(mut s, Msg.Search("obsidian"))
+        s.out = []
+        let w = sr_scene(s)
+        let ix = w.slab.shown.find(sr_hid("h2")) ?? 0u64
+        let r = w.slab.shown.presented[ix]
+        let x = r.x + 8.0
+        let y = r.y + r.h / 2.0
+        w.input_with(mut s, ui.Input.Move { x, y }, draw, sr_on)
+        w.input_with(mut s, ui.Input.Down { x, y }, draw, sr_on)
+        w.input_with(mut s, ui.Input.Up { x, y }, draw, sr_on)
+        assert s.out.len() == 1u64 && s.out[0u64].starts_with("hit:rock/b.md:")
+        let h: core.Hit = s.hits[2u64].clone()
+        update(mut s, Msg.OpenHit(h.path.clone(), h.offset))
+        assert s.cur == "rock/b.md"
+        s.activate(1u64)
+        s.lines[0].set("dirty")
+        let h0: core.Hit = s.hits[0u64].clone()
+        update(mut s, Msg.OpenHit(h0.path.clone(), h0.offset))
+        assert s.pend is .Open && s.cur == "rock/b.md"
+    }
+}
+
+priv fn sr_long_state() -> (State, u64) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let body: str = "# Long\n\n"
+    for k in 0u64..400u64 { body.push("paragraph ${k}\n\n") }
+    let off: u64 = body.len()
+    body.push("zebra marker\n")
+    sr_seed("long.md", body)?
+    let s = sr_state()?
+    (s, off)
+}
+
+test "SR: OpenHit behind the unsaved-changes prompt reveals the hit after Discard" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, off) = sr_long_state()?
+        update(mut s, Msg.Open("a.md"))
+        s.activate(1u64)
+        s.lines[0].set("dirty")
+        update(mut s, Msg.OpenHit("long.md", off))
+        assert s.pend is .Open && s.cur == "a.md"
+        assert s.shown == page_blocks()
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "long.md" && s.pend is .None
+        assert s.note.block_at(off) >= page_blocks()
+        assert s.shown > s.note.block_at(off)
+    }
+}
+
+test "SR: OpenHit behind the prompt reveals the hit after Save; Cancel forgets it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, off) = sr_long_state()?
+        update(mut s, Msg.Open("a.md"))
+        s.activate(1u64)
+        s.lines[0].set("dirty")
+        update(mut s, Msg.OpenHit("long.md", off))
+        update(mut s, Msg.GuardCancel)
+        assert s.pend is .None && s.cur == "a.md" && !s.pend_hit
+        update(mut s, Msg.Open("long.md"))
+        assert s.pend is .Open && !s.pend_hit
+        update(mut s, Msg.GuardCancel)
+        update(mut s, Msg.OpenHit("long.md", off))
+        update(mut s, Msg.GuardSave)
+        assert s.cur == "long.md" && s.pend is .None
+        assert s.shown > s.note.block_at(off)
+    }
+}
+
+test "SR: OpenHit with no prompt still reveals; a plain Open after a cancelled hit does not" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, off) = sr_long_state()?
+        update(mut s, Msg.OpenHit("long.md", off))
+        assert s.cur == "long.md" && s.shown > s.note.block_at(off)
+        update(mut s, Msg.Open("a.md"))
+        s.activate(1u64)
+        s.lines[0].set("dirty")
+        update(mut s, Msg.OpenHit("long.md", off))
+        update(mut s, Msg.GuardCancel)
+        update(mut s, Msg.Open("long.md"))
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "long.md" && s.shown == page_blocks()
+    }
+}

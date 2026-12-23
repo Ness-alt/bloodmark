@@ -1,0 +1,197 @@
+namespace core
+
+priv fn tgts(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in scan_links(t) { out.push(l.target.clone()) }
+    out
+}
+
+test "scan: plain, alias, heading, offsets" {
+    let t: str = "x [[a]] y [[b|Bee]] z [[c#h]] [[#only]]"
+    let l: Vec<Link> = scan_links(t)
+    assert l.len() == 4u64
+    assert l[0u64].target == "a" && l[0u64].start == 2u64 && l[0u64].end == 7u64
+    assert l[1u64].target == "b"
+    assert l[2u64].target == "c"
+    assert l[3u64].target == ""
+}
+
+test "scan: fenced and inline code ignored" {
+    let t: str = "[[a]]\n```\n[[b]]\n```\n[[c]] `[[d]]` [[e]] ``x [[f]] ` y`` [[g]]\n~~~\n[[h]]\n~~~\n[[i]]\n"
+    let g: Vec<str> = tgts(t)
+    assert g.len() == 5u64
+    assert g[0u64] == "a" && g[1u64] == "c" && g[2u64] == "e" && g[3u64] == "g" && g[4u64] == "i"
+}
+
+test "scan: unclosed fence swallows rest; unclosed backtick is literal" {
+    let g: Vec<str> = tgts("[[a]]\n```\n[[b]]\n[[c]]")
+    assert g.len() == 1u64
+    let h: Vec<str> = tgts("a ` [[b]] c")
+    assert h.len() == 1u64 && h[0u64] == "b"
+}
+
+test "scan: unclosed [[ and broken links" {
+    assert tgts("[[a").len() == 0u64
+    assert tgts("[[a]\n]]").len() == 0u64
+    let g: Vec<str> = tgts("[[ok]] [[open and [[b]]")
+    assert g.len() == 2u64 && g[0u64] == "ok" && g[1u64] == "b"
+    assert tgts("[[]]").len() == 0u64
+}
+
+test "scan: unicode targets keep byte offsets" {
+    let t: str = "héllo [[Ünï|x]] 日本 [[日本語]]"
+    let l: Vec<Link> = scan_links(t)
+    assert l.len() == 2u64
+    assert l[0u64].target == "Ünï" && l[0u64].start == 7u64
+    assert l[1u64].target == "日本語"
+    let v: view str = t[l[1u64].start..l[1u64].end]
+    assert v == "[[日本語]]"
+}
+
+priv fn vault() -> Vec<(str, str)> {
+    let v: Vec<(str, str)> = []
+    v.push(("b.md", "Intro\nsee [[A]] and [[sub/deep|deep one]]\n`[[a]]` is code\n"))
+    v.push(("a.md", "# A\nlinks to [[b#h]] and [[ghost]]\n"))
+    v.push(("sub/Deep.md", "back to [[a]]\n[[b]]\nnothing here\n"))
+    v
+}
+
+test "index: forward links and resolution" {
+    let ix: Index = build_index(vault())
+    let f: Vec<FwdLink> = forward_links(ix.clone(), "a.md")
+    assert f.len() == 2u64
+    assert f[0u64].target == "b" && f[0u64].path == "b.md"
+    assert f[1u64].target == "ghost" && f[1u64].path == ""
+    let g: Vec<FwdLink> = forward_links(ix.clone(), "b.md")
+    assert g.len() == 2u64 && g[1u64].path == "sub/Deep.md"
+    assert forward_links(ix.clone(), "nope.md").len() == 0u64
+}
+
+test "index: backlinks with line, offset, snippet" {
+    let ix: Index = build_index(vault())
+    let b: Vec<Backlink> = backlinks(ix.clone(), "a.md")
+    assert b.len() == 2u64
+    assert b[0u64].source == "b.md" && b[0u64].line == 2u64 && b[0u64].offset == 10u64
+    assert b[0u64].snippet == "see [[A]] and [[sub/deep|deep one]]"
+    assert b[1u64].source == "sub/Deep.md" && b[1u64].line == 1u64 && b[1u64].offset == 8u64
+    let d: Vec<Backlink> = backlinks(ix.clone(), "sub/Deep.md")
+    assert d.len() == 1u64 && d[0u64].source == "b.md"
+    assert backlinks(ix.clone(), "b.md").len() == 2u64
+    assert backlinks(ix.clone(), "ghost.md").len() == 0u64
+}
+
+test "index: input order does not matter" {
+    let rev: Vec<(str, str)> = []
+    let v: Vec<(str, str)> = vault()
+    rev.push(v[2u64].clone())
+    rev.push(v[0u64].clone())
+    rev.push(v[1u64].clone())
+    let x: Index = build_index(vault())
+    let y: Index = build_index(rev)
+    assert x.paths == y.paths
+    assert backlinks(x.clone(), "a.md").len() == backlinks(y.clone(), "a.md").len()
+}
+
+test "snippet: long line is windowed on char boundaries" {
+    let pad: str = "é"
+    let long: str = ""
+    for _i in 0u64..60u64 { long.push(pad.clone()) }
+    long.push("[[a]]")
+    for _i in 0u64..60u64 { long.push(pad.clone()) }
+    let files: Vec<(str, str)> = [("x.md", long), ("a.md", "")]
+    let ix: Index = build_index(files)
+    let b: Vec<Backlink> = backlinks(ix, "a.md")
+    assert b.len() == 1u64
+    assert b[0u64].snippet.len() <= 82u64 && b[0u64].snippet.contains("[[a]]")
+}
+
+test "search: case-insensitive, ordered, limited" {
+    let ix: Index = build_index(vault())
+    let r: Vec<Hit> = search(ix.clone(), "LINKS", 10u64)
+    assert r.len() == 1u64 && r[0u64].path == "a.md" && r[0u64].line == 2u64 && r[0u64].offset == 4u64
+    let all: Vec<Hit> = search(ix.clone(), "a", 100u64)
+    for i in 1u64..all.len() {
+        let p: Hit = all[i - 1u64].clone()
+        let c: Hit = all[i].clone()
+        assert p.path < c.path || (p.path == c.path && p.offset < c.offset)
+    }
+    let three: Vec<Hit> = search(ix.clone(), "a", 3u64)
+    assert three.len() == 3u64
+    for i in 0u64..3u64 { assert three[i].offset == all[i].offset && three[i].path == all[i].path }
+    assert search(ix.clone(), "", 5u64).len() == 0u64
+    assert search(ix.clone(), "zzzz", 5u64).len() == 0u64
+    assert search(ix.clone(), "a", 0u64).len() == 0u64
+}
+
+test "search: line numbers across hits and unicode" {
+    let ix: Index = build_index([("u.md", "x\nÜber foo\nfoo\n\nFOO")])
+    let r: Vec<Hit> = search(ix, "foo", 10u64)
+    assert r.len() == 3u64
+    assert r[0u64].line == 2u64 && r[1u64].line == 3u64 && r[2u64].line == 5u64
+    assert r[0u64].snippet == "Über foo"
+}
+
+test "index_vault reads only vault .md via MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("sandbox_notes/sub")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("hi [[b]]"))?
+        std.sys.Fs.write("sandbox_notes/sub/b.md", std.bytes.of_str("yo"))?
+        std.sys.Fs.write("sandbox_notes/c.txt", std.bytes.of_str("[[a]]"))?
+        let ix: Index = index_vault()?
+        assert ix.paths.len() == 2u64
+        assert backlinks(ix.clone(), "sub/b.md").len() == 1u64
+    }
+}
+
+test "perf: real vault index < 300ms, search < 50ms" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        if !vault_present() { return }
+        let t0: u64 = std.sys.Clock.now()
+        let ix: Index = index_vault()?
+        let t1: u64 = std.sys.Clock.now()
+        let r: Vec<Hit> = search(ix.clone(), "qzxvq", 50u64)
+        let t2: u64 = std.sys.Clock.now()
+        let idx_ms: u64 = (t1 - t0) / 1000000u64
+        let q_ms: u64 = (t2 - t1) / 1000000u64
+        std.sys.Stdio.write_out(std.bytes.of_str("PERF notes=${ix.paths.len()} index_ms=${idx_ms} search_ms=${q_ms} hits=${r.len()}\n"))?
+        assert idx_ms < 300u64
+        assert q_ms < 50u64
+    }
+}
+
+priv fn same_index(a: Index, b: Index) -> bool {
+    if a.paths.len() != b.paths.len() { return false }
+    for i in 0u64..a.paths.len() {
+        if a.paths[i] != b.paths[i] || a.texts[i] != b.texts[i] { return false }
+        let fa: Vec<FwdLink> = a.fwd[i].clone()
+        let fb: Vec<FwdLink> = b.fwd[i].clone()
+        if fa.len() != fb.len() { return false }
+        for k in 0u64..fa.len() {
+            if fa[k].target != fb[k].target || fa[k].path != fb[k].path || fa[k].offset != fb[k].offset { return false }
+        }
+        let ba: Vec<Backlink> = a.back[i].clone()
+        let bb: Vec<Backlink> = b.back[i].clone()
+        if ba.len() != bb.len() { return false }
+        for k in 0u64..ba.len() {
+            if ba[k].source != bb[k].source || ba[k].offset != bb[k].offset || ba[k].line != bb[k].line || ba[k].snippet != bb[k].snippet { return false }
+        }
+    }
+    true
+}
+
+test "update: equals a full rebuild after editing, adding and removing links" {
+    let files: Vec<(str, str)> = [("a.md", "see [[b]] and [[c]]"), ("b.md", "back to [[a]]"), ("c.md", "[[b]]\n[[b]]"), ("d.md", "nothing")]
+    let ix: Index = build_index(files)
+    let e1: Index = Index.update(ix.clone(), "a.md", "now [[d]] and [[b]] only")
+    let w1: Index = build_index([("a.md", "now [[d]] and [[b]] only"), ("b.md", "back to [[a]]"), ("c.md", "[[b]]\n[[b]]"), ("d.md", "nothing")])
+    assert same_index(e1.clone(), w1)
+    assert backlinks(e1.clone(), "c.md").len() == 0u64
+    assert backlinks(e1.clone(), "d.md").len() == 1u64
+    assert backlinks(e1.clone(), "b.md").len() == 3u64
+    let e2: Index = Index.update(e1, "b.md", "[[a]] [[a]] [[d]]")
+    let w2: Index = build_index([("a.md", "now [[d]] and [[b]] only"), ("b.md", "[[a]] [[a]] [[d]]"), ("c.md", "[[b]]\n[[b]]"), ("d.md", "nothing")])
+    assert same_index(e2.clone(), w2)
+    let e3: Index = Index.update(e2, "e.md", "[[a]]")
+    let w3: Index = build_index([("a.md", "now [[d]] and [[b]] only"), ("b.md", "[[a]] [[a]] [[d]]"), ("c.md", "[[b]]\n[[b]]"), ("d.md", "nothing"), ("e.md", "[[a]]")])
+    assert same_index(e3, w3)
+}

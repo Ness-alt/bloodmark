@@ -1,0 +1,72 @@
+namespace mrkdwn
+
+/// Where a link or image goes: its own `(destination "title")`, or the definition at index `ref`.
+/// `tail.end` is where the text goes on after it, or `NONE` when the brackets make no link.
+@derive(Copy)
+priv struct Target { tail: Tail, ref: u64 }
+
+priv const NO_TARGET: Target = Target { tail: Tail { end: NONE, dest: NO_RANGE, title: NO_RANGE }, ref: NONE }
+
+/// No label is longer, at 999 characters of up to four bytes.
+priv const LABEL_MAX: u64 = 4000
+
+/// Resolves the brackets around `text[from..to]`, given that the text after them starts at `next`.
+/// `shortcut` says whether that text can be a label itself, which another bracket in it rules out.
+@inline @overflow(wrap)
+priv fn link_target(text: [u8], next: u64, from: u64, to: u64, shortcut: bool, b: u64, mut refs: Refs, mut memo: [u64; 6]) -> Target {
+    let t = NO_TARGET
+    if next < b && text[next] == '(' {
+        t.tail = link_tail(text, next, b, mut memo)
+        if t.tail.end != NONE { return t }
+    }
+    if refs.list.len() == 0 { return t }
+    let label = link_label(text, next, b)
+    let end = next
+    if label.end != NONE {
+        if skip_space(text, label.a, label.b) < label.b {
+            t.ref = refs_find(mut refs, text, label.a, label.b)
+            if t.ref != NONE { t.tail.end = label.end }
+            return t
+        }
+        // `[]` belongs to the link. Brackets around blanks are no label, and stay behind as text.
+        if label.a == label.b { end = label.end }
+    }
+    if shortcut && to - from <= LABEL_MAX {
+        t.ref = refs_find(mut refs, text, from, to)
+        if t.ref != NONE { t.tail.end = end }
+    }
+    t
+}
+
+/// The most bytes that `put_target` and `put_target_title` write between them, but for the
+/// attribute's name.
+@overflow(wrap)
+priv fn target_size(refs: Refs, t: Target) -> u64 {
+    if t.ref != NONE { return (refs.list[t.ref].end - refs.list[t.ref].href).to_u64() }
+    (t.tail.dest.b - t.tail.dest.a + t.tail.title.b - t.tail.title.a) * 6
+}
+
+/// Writes the destination as an attribute value.
+@inline @overflow(wrap)
+priv fn put_target(text: [u8], refs: Refs, t: Target, mut out: [u8], o: u64) -> u64 {
+    if t.ref == NONE { return put_dest(text, t.tail.dest, mut out, o) }
+    let d = refs.list[t.ref]
+    copy(refs.store, d.href.to_u64(), d.title.to_u64(), mut out, o)
+}
+
+/// Writes ` title="…"`, unless the title is empty.
+@inline @overflow(wrap)
+priv fn put_target_title(text: [u8], refs: Refs, t: Target, mut out: [u8], o0: u64) -> u64 {
+    put(mut out, o0, T_TITLE)
+    let o = o0 + T_TITLE_LEN
+    if t.ref != NONE {
+        let d = refs.list[t.ref]
+        if d.title == d.end { return o0 }
+        o = copy(refs.store, d.title.to_u64(), d.end.to_u64(), mut out, o)
+    } else {
+        if t.tail.title.a == t.tail.title.b { return o0 }
+        o = put_plain(text, t.tail.title.a, t.tail.title.b, mut out, o)
+    }
+    out[o] = '"'
+    o + 1
+}

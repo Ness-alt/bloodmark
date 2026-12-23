@@ -1,0 +1,64 @@
+namespace app
+
+test "TL fmt_ms rounds to one decimal" {
+    assert fmt_ms(1234567u64) == "1.2"
+    assert fmt_ms(0u64) == "0.0"
+    assert fmt_ms(16666667u64) == "16.7"
+}
+
+test "TL fps from the ring: 16 ms frames -> 62 fps; single frame or a gap over 1 s -> idle" {
+    let s = State.new()
+    assert s.fps() is .None
+    s.mark_frame(1000000000u64)
+    assert s.fps() is .None
+    s.mark_frame(1016000000u64)
+    s.mark_frame(1032000000u64)
+    assert s.fps() == .Some(62u64)
+    s.mark_frame(9000000000u64)
+    assert s.fps() is .None
+    assert s.frame_text().ends_with("idle")
+}
+
+test "TL ring keeps at most 30 frames" {
+    let s = State.new()
+    for i in 0u64..100u64 { s.mark_frame(i * 10000000u64) }
+    assert s.frames.len() == 30u64
+    assert s.fps() == .Some(100u64)
+}
+
+test "TL load time and block count appear after open; status bar draws" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("# A\n\ntext\n\n- x\n"))?
+        let s = init_state()
+        assert !s.has_load
+        assert s.load_text() == "load: - ms"
+        update(mut s, Msg.Open("a.md"))
+        assert s.has_load
+        assert s.load_text().starts_with("load: ")
+        assert s.blocks_text() == "${s.note.block_count()} blocks"
+        assert s.note.block_count() == 3u64
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let bar = ui.key("root").child("status")
+        assert w.slab.shown.find(bar.child("load")) is .Some(_)
+        assert w.slab.shown.find(bar.child("blocks")) is .Some(_)
+        assert w.slab.shown.find(bar.child("frame")) is .Some(_)
+        let .Some(ix) = w.slab.shown.find(bar) else { assert false; return }
+        assert w.slab.shown.laid[ix].h == status_h()
+    }
+}
+
+test "TL words_text: empty without a note; humanized count and reading time with one" {
+    let s = State.new()
+    assert s.words_text() == ""
+    s.has_note = true
+    s.words = 1234u64
+    assert s.words_text() == "1,234 words \u{b7} 7 min read"
+    s.words = 1u64
+    assert s.words_text() == "1 word \u{b7} 1 min read"
+    s.note = core.Note.new("alpha beta gamma\n")
+    s.rebuild()
+    assert s.words == 3u64
+}

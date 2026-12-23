@@ -1,0 +1,81 @@
+/// Reading a sign, `1,234.5` and the unit after it, shared by every parser.
+namespace humanize
+
+/// A number in the input: its whole part, and where its decimals are.
+@derive(Copy)
+priv struct Quantity { whole: u64, frac_start: u64, end: u64 }
+
+/// Reads digits with an optional decimal part, starting at `at`. Commas are allowed only where
+/// `comma` would put them, so `1,5` is refused instead of being read as 15.
+priv fn scan_quantity(input: [u8], at: u64) -> Quantity fails { Malformed, std.Overflow } {
+    let i = at
+    let whole: u64 = 0
+    while is_digit(input, i) {
+        whole = whole.checked_mul(10)?.checked_add((input[i] - '0').to_u64())?
+        i += 1
+    }
+    if i == at { fail Malformed { at } }
+    let first_group = i - at
+    while i < input.len() && input[i] == ',' && is_digit(input, i + 1) {
+        let grouped = is_digit(input, i + 2) && is_digit(input, i + 3) && !is_digit(input, i + 4)
+        if first_group > 3 || !grouped { fail Malformed { at: i } }
+        for k in i + 1..i + 4 {
+            whole = whole.checked_mul(10)?.checked_add((input[k] - '0').to_u64())?
+        }
+        i += 4
+    }
+    if i >= input.len() || input[i] != '.' { return Quantity { whole, frac_start: i, end: i } }
+    let frac_start = i + 1
+    i = frac_start
+    while is_digit(input, i) { i += 1 }
+    if i == frac_start { fail Malformed { at: i } }
+    Quantity { whole, frac_start, end: i }
+}
+
+/// `quantity * size`, rounded down. Exact for any number of decimals.
+priv fn times(quantity: Quantity, input: [u8], size: u64) -> u64 fails { std.Overflow }
+    requires size <= 1 << 60
+{
+    // Working from the last decimal to the first, each step is `(digit * size + part) / 10`.
+    // Rounding down at every step gives the same answer as rounding down once at the end.
+    let part: u64 = 0
+    let i = quantity.end
+    while i > quantity.frac_start {
+        i -= 1
+        part = ((input[i] - '0').to_u64() * size + part) / 10
+    }
+    quantity.whole.checked_mul(size)?.checked_add(part)?
+}
+
+/// Whether there's a minus sign at `at`, and the position after a sign of either kind.
+priv fn scan_sign(input: [u8], at: u64) -> (bool, u64) {
+    if at == input.len() { return (false, at) }
+    let negative = input[at] == '-'
+    (negative, if negative || input[at] == '+' { at + 1 } else { at })
+}
+
+/// `size` with its sign. The one size that fits only when negative is `std.i64.MIN`.
+priv fn with_sign(size: u64, negative: bool) -> i64 fails { std.Overflow } {
+    let limit: u64 = 1 << 63
+    if size > limit || (size == limit && !negative) { fail std.Overflow {} }
+    if size == limit { return std.i64.MIN }
+    if negative { -size.to_i64() } else { size.to_i64() }
+}
+
+priv fn is_digit(input: [u8], at: u64) -> bool {
+    at < input.len() && std.text.is_ascii_digit(input[at])
+}
+
+/// The first position from `at` that isn't an ASCII space, tab or line break.
+priv fn skip_spaces(input: [u8], at: u64) -> u64 {
+    let i = at
+    while i < input.len() && std.text.is_ascii_space(input[i]) { i += 1 }
+    i
+}
+
+/// The first position from `at` that isn't an ASCII letter.
+priv fn skip_letters(input: [u8], at: u64) -> u64 {
+    let i = at
+    while i < input.len() && std.text.is_ascii_alpha(input[i]) { i += 1 }
+    i
+}

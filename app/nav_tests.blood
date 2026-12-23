@@ -1,0 +1,145 @@
+namespace app
+
+priv fn nav_vault() -> State needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("sandbox_notes/sub")?
+    for n in ["a.md", "b.md", "sub/c.md", "sub/d.md"] {
+        std.sys.Fs.write("sandbox_notes/${n}", std.bytes.of_str("# ${n}\n\ntext\n"))?
+    }
+    init_state()
+}
+
+priv fn make_dirty(mut s: State) {
+    assert s.note.activate_block(0u64)
+    assert s.note.edit_active_body("# changed")
+    s.note.deactivate_block()
+    assert s.dirty()
+}
+
+test "NV Down/Up step through visible leaves (collapsed folders hidden), no wrap" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = nav_vault()?
+        update(mut s, Msg.NavNext)
+        assert s.cur == "a.md"
+        update(mut s, Msg.NavNext)
+        assert s.cur == "b.md"
+        update(mut s, Msg.NavNext)
+        assert s.cur == "b.md"
+        update(mut s, Msg.NavPrev)
+        assert s.cur == "a.md"
+        update(mut s, Msg.NavPrev)
+        assert s.cur == "a.md"
+    }
+}
+
+test "NV with a filter only filtered leaves are visited and their folders expand" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = nav_vault()?
+        update(mut s, Msg.Open("a.md"))
+        update(mut s, Msg.Filter("sub/"))
+        update(mut s, Msg.NavNext)
+        assert s.cur == "sub/c.md"
+        update(mut s, Msg.NavNext)
+        assert s.cur == "sub/d.md"
+        update(mut s, Msg.NavNext)
+        assert s.cur == "sub/d.md"
+        update(mut s, Msg.NavPrev)
+        assert s.cur == "sub/c.md"
+        let have = false
+        for p in s.open { if p == "sub" { have = true } }
+        assert have
+        assert s.filter == "sub/"
+    }
+}
+
+test "NV stepping a dirty note goes through the Save/Discard/Cancel guard" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = nav_vault()?
+        update(mut s, Msg.Open("a.md"))
+        make_dirty(mut s)
+        update(mut s, Msg.NavNext)
+        assert s.cur == "a.md" && s.pend is .Open && s.pend_path == "b.md"
+        update(mut s, Msg.GuardCancel)
+        assert s.cur == "a.md" && s.dirty()
+        update(mut s, Msg.NavNext)
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "b.md" && !s.dirty()
+        update(mut s, Msg.NavPrev)
+        assert s.cur == "a.md"
+        make_dirty(mut s)
+        update(mut s, Msg.NavNext)
+        update(mut s, Msg.GuardSave)
+        assert s.cur == "b.md"
+        assert std.sys.Fs.read_text("sandbox_notes/a.md")?.contains("changed")
+    }
+}
+
+test "NV history: back/forward do not add entries, a new visit truncates the forward entries" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = nav_vault()?
+        update(mut s, Msg.Open("a.md"))
+        update(mut s, Msg.Open("b.md"))
+        update(mut s, Msg.Open("sub/c.md"))
+        assert s.hist.len() == 3u64 && s.hix == 2u64
+        update(mut s, Msg.HistBack)
+        assert s.cur == "b.md" && s.hist.len() == 3u64 && s.hix == 1u64
+        update(mut s, Msg.HistBack)
+        assert s.cur == "a.md" && s.hix == 0u64
+        update(mut s, Msg.HistBack)
+        assert s.cur == "a.md" && s.hix == 0u64
+        update(mut s, Msg.HistFwd)
+        assert s.cur == "b.md" && s.hist.len() == 3u64
+        update(mut s, Msg.Open("sub/d.md"))
+        assert s.hist.len() == 3u64 && s.hist[2u64] == "sub/d.md" && s.hix == 2u64
+        update(mut s, Msg.HistFwd)
+        assert s.cur == "sub/d.md"
+        update(mut s, Msg.HistBack)
+        assert s.cur == "b.md"
+    }
+}
+
+test "NV history back through the dirty guard" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = nav_vault()?
+        update(mut s, Msg.Open("a.md"))
+        update(mut s, Msg.Open("b.md"))
+        make_dirty(mut s)
+        update(mut s, Msg.HistBack)
+        assert s.cur == "b.md" && s.pend is .Hist
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "a.md" && s.hix == 0u64 && s.hist.len() == 2u64
+        update(mut s, Msg.HistFwd)
+        assert s.cur == "b.md" && s.hix == 1u64
+    }
+}
+
+test "NV wikilink-style Open counts as a visit" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = nav_vault()?
+        update(mut s, Msg.Open("a.md"))
+        update(mut s, Msg.Open("a.md"))
+        assert s.hist.len() == 1u64
+        update(mut s, Msg.Open("sub/c.md"))
+        assert s.hist.len() == 2u64
+    }
+}
+
+test "NV Cmd+K / Cmd+F focus the filter, Cmd+N opens and focuses New Note, Esc blurs and keeps the query" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = nav_vault()?
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        press(mut w, mut s, mut sh, .Char { ch: 107u32 }, ui.Mods { cmd: true })
+        assert s.foc_req == 1u8
+        s.foc_req = 0u8
+        press(mut w, mut s, mut sh, .Char { ch: 102u32 }, ui.Mods { cmd: true })
+        assert s.foc_req == 1u8
+        s.foc_req = 0u8
+        update(mut s, Msg.Filter("sub"))
+        update(mut s, Msg.BlurFilter)
+        assert s.foc_req == 3u8 && s.filter == "sub"
+        s.foc_req = 0u8
+        press(mut w, mut s, mut sh, .Char { ch: 110u32 }, ui.Mods { cmd: true })
+        assert s.new_open && s.foc_req == 2u8
+    }
+}

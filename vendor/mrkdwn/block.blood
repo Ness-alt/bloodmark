@@ -1,0 +1,755 @@
+namespace mrkdwn
+
+priv const PARA: u64 = 1
+priv const HEADING: u64 = 2
+priv const CODE: u64 = 3
+priv const HTML: u64 = 4
+priv const RULE: u64 = 5
+priv const QUOTE: u64 = 6
+priv const END_QUOTE: u64 = 7
+priv const LIST: u64 = 8
+priv const END_LIST: u64 = 9
+priv const ITEM: u64 = 10
+priv const END_ITEM: u64 = 11
+
+/// One entry of the document's block list, in document order. A leaf's text is `text[a..b]`, or
+/// with `F_SPANS` the lines `spans[a..b]`.
+///
+/// It is two words, built in registers: written field by field, it would stall the wide load that
+/// moves it into the list.
+@derive(Copy)
+priv struct Block {
+    /// The kind in bits 0 to 7, then the heading level, the flags from bit 16, and from bit 32
+    /// where a fence's info string starts.
+    head: u64
+    /// `a`, and `b` from bit 32.
+    range: u64
+}
+
+priv const F_SPANS: u64 = 0x1_0000
+priv const F_LOOSE: u64 = 0x2_0000
+priv const F_ORDERED: u64 = 0x4_0000
+
+@inline(always) @overflow(wrap)
+priv fn block(head: u64, a: u64, b: u64) -> Block { Block { head, range: a | (b << 32) } }
+
+@inline(always) @overflow(wrap)
+priv fn heading_of(level: u64) -> u64 { if level != 0 { HEADING | (level << 8) } else { PARA } }
+
+/// One line of a leaf whose lines are not contiguous: `pad` columns left over from a tab, then
+/// `text[a..b]`.
+@derive(Copy)
+priv struct Span { a: u32, b: u32, pad: u32 }
+
+/// An open block quote or list item. An item's list is open exactly as long as its last item.
+@derive(Copy)
+priv struct Cont {
+    item: bool
+    /// An item's bullet, or the `.` or `)` after its number.
+    delim: u8 = 0
+    /// Whether the item has a child block yet.
+    used: bool = false
+    /// The columns a line needs to continue the item.
+    width: u64 = 0
+    /// The list's entry in the block list.
+    list: u64 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Leaf { Idle, Para, Fence, Html, Indented }
+
+/// The block list and the state of the line-by-line parser.
+priv struct Blocks {
+    list: Vec<Block>
+    spans: Vec<Span>
+    conts: Vec<Cont>
+    refs: Refs
+    /// The current paragraph's lines, joined, when they are not contiguous.
+    joined: Vec<u8>
+    quotes: u64 = 0
+    leaf: Leaf = .Idle
+    /// A paragraph's text so far, when no block quote is open.
+    pa: u64 = 0
+    pb: u64 = 0
+    /// The open leaf's first span.
+    first: u64 = 0
+    fence: u8 = 0
+    fence_len: u64 = 0
+    fence_indent: u64 = 0
+    info: u64 = 0
+    html: u8 = 0
+    /// Whether the last line was blank, for the containers from index `floor` on.
+    blank: bool = false
+    floor: u64 = 0
+    /// Sends every line through `nested`, so tests can compare the two parsers.
+    general: bool = false
+}
+
+priv fn blocks_new() -> Blocks {
+    Blocks { list: [], spans: [], conts: [], refs: refs_new(), joined: [] }
+}
+
+@inline(always)
+priv fn add(mut p: Blocks, b: Block) { p.list.push(b) }
+
+@inline(always) @overflow(wrap)
+priv fn trim_end(text: [u8], from: u64, to: u64) -> u64 {
+    let e = to
+    while e > from && blank(text[e - 1]) { e -= 1 }
+    e
+}
+
+/// Reads the ATX heading at `text[lead] == '#'` on the line ending at `le`. `head` is 0 when it is
+/// none.
+@overflow(wrap)
+priv fn heading(text: [u8], lead: u64, le: u64) -> Block {
+    let n: u64 = 1
+    while text[lead + n] == '#' { n += 1 }
+    let c = text[lead + n]
+    if n > 6 || !(blank(c) || c == '\n') { return block(0, 0, 0) }
+    let s = skip_blanks(text, lead + n)
+    let e = trim_end(text, s, le)
+    let h = e
+    while h > s && text[h - 1] == '#' { h -= 1 }
+    if h < e && (h == s || blank(text[h - 1])) { e = trim_end(text, s, h) }
+    block(heading_of(n), s, e)
+}
+
+/// The length of the code fence that opens at `lead`, or 0.
+@overflow(wrap)
+priv fn fence_open(text: [u8], m: [Mask], lead: u64, le: u64) -> u64 {
+    let c = text[lead]
+    if text[lead + 1] != c || text[lead + 2] != c { return 0 }
+    let n: u64 = 3
+    if c == '`' { n = tick_run(m, lead) } else { while text[lead + n] == c { n += 1 } }
+    if c == '`' && next_tick(m, lead + n, le) < le { 0 } else { n }
+}
+
+/// Whether the line from `lead` closes a fence of `n` times `c`.
+@inline(always) @overflow(wrap)
+priv fn fence_close(text: [u8], m: [Mask], lead: u64, c: u8, n: u64) -> bool {
+    let k: u64 = 0
+    if c == '`' { k = tick_run(m, lead) } else { while text[lead + k] == c { k += 1 } }
+    k >= n && text[skip_blanks(text, lead + k)] == '\n'
+}
+
+/// Whether the line from `lead` is a thematic break. If not, `stop` is where that showed.
+@overflow(wrap)
+priv fn is_rule(text: [u8], lead: u64, mut stop: u64) -> bool {
+    let c = text[lead]
+    let n: u64 = 0
+    let at = lead
+    while true {
+        let d = text[at]
+        if d == c { n += 1 } else if !blank(d) { break }
+        at += 1
+    }
+    stop = at
+    n >= 3 && text[at] == '\n'
+}
+
+/// The level of the setext underline at `lead`, or 0.
+@overflow(wrap)
+priv fn setext(text: [u8], lead: u64) -> u64 {
+    let c = text[lead]
+    let at = lead
+    while text[at] == c { at += 1 }
+    if text[skip_blanks(text, at)] != '\n' { 0 } else if c == '=' { 1 } else { 2 }
+}
+
+@derive(Copy)
+priv struct Marker { len: u64, delim: u8, start: u64 }
+
+/// The list marker at `lead`, with `len` 0 when there is none. One that interrupts a paragraph
+/// must have text after it and start at 1.
+@overflow(wrap)
+priv fn marker(text: [u8], lead: u64, interrupts: bool) -> Marker {
+    let none = Marker { len: 0, delim: 0, start: 0 }
+    let c = text[lead]
+    let at = lead + 1
+    let start: u64 = 0
+    let delim = c
+    if is(c, C_DIGIT) {
+        at = lead
+        while at - lead < 9 && is(text[at], C_DIGIT) {
+            start = start * 10 + (text[at] - '0').to_u64()
+            at += 1
+        }
+        delim = text[at]
+        if (delim != '.' && delim != ')') || (interrupts && start != 1) { return none }
+        at += 1
+    } else if c != '-' && c != '+' && c != '*' {
+        return none
+    }
+    let d = text[at]
+    if !(blank(d) || d == '\n') || (interrupts && text[skip_blanks(text, at)] == '\n') { return none }
+    Marker { len: at - lead, delim, start }
+}
+
+/// Parses the whole document. `n` is just past its last newline.
+@overflow(wrap)
+priv fn parse_blocks(text: [u8], m: [Mask], n: u64, mut p: Blocks) {
+    let pos: u64 = 0
+    while pos < n {
+        if p.general { pos = nested(text, m, n, pos, mut p); continue }
+        let lead = pos
+        let c = text[pos]
+        if !is(c, C_START) { pos = paragraph(text, m, n, lead, mut p); continue }
+        if c == '\n' { pos += 1; continue }
+        if blank(c) {
+            while text[lead] == ' ' { lead += 1 }
+            c = text[lead]
+            if c == '\n' { pos = lead + 1; continue }
+            if lead - pos >= 4 || c == '\t' { pos = nested(text, m, n, pos, mut p); continue }
+        }
+        let next: u64 = 0
+        match c {
+            '#' => {
+                let le = next_newline(m, lead)
+                let b = heading(text, lead, le)
+                if b.head != 0 {
+                    add(mut p, b)
+                    next = le + 1
+                }
+            }
+            '`' | '~' => {
+                let le = next_newline(m, lead)
+                let k = fence_open(text, m, lead, le)
+                if k != 0 {
+                    next = if c == '`' && lead == pos { fenced(text, m, n, lead + k, le, k, mut p) } else { nested(text, m, n, pos, mut p) }
+                }
+            }
+            '<' => {
+                let kind = html_start(text, lead, next_newline(m, lead), true)
+                if kind != 0 {
+                    let end = if kind >= 6 { blank_line(text, m, n, lead) } else {
+                        let e = html_end(kind, text, lead, n)
+                        if e == NONE { n } else { next_newline(m, e) + 1 }
+                    }
+                    add(mut p, block(HTML, pos, end))
+                    next = end
+                }
+            }
+            '>' => { next = nested(text, m, n, pos, mut p) }
+            '-' | '*' | '_' | '+' => {
+                let stop: u64 = 0
+                if c != '+' && is_rule(text, lead, mut stop) {
+                    add(mut p, block(RULE, 0, 0))
+                    next = stop + 1
+                } else if c != '_' && marker(text, lead, false).len != 0 {
+                    next = nested(text, m, n, pos, mut p)
+                }
+            }
+            _ => { if is(c, C_DIGIT) && marker(text, lead, false).len != 0 { next = nested(text, m, n, pos, mut p) } }
+        }
+        pos = if next != 0 { next } else { paragraph(text, m, n, lead, mut p) }
+    }
+}
+
+/// The start of the first blank line after `from`, or `n`.
+@overflow(wrap)
+priv fn blank_line(text: [u8], m: [Mask], n: u64, from: u64) -> u64 {
+    let k = from >> 6
+    let w = ((m[k].stop & m[k].nl) >> (from & 63)) << (from & 63)
+    while w == 0 { k += 1; w = m[k].stop & m[k].nl }
+    let q = (k << 6) + w.trailing_zeros()
+    if q >= n { return n }
+    while text[q - 1] != '\n' { q -= 1 }
+    q
+}
+
+/// A backtick fence at the left margin, `len` long and with its info string from `info` on.
+@overflow(wrap)
+priv fn fenced(text: [u8], m: [Mask], n: u64, info: u64, le: u64, len: u64, mut p: Blocks) -> u64 {
+    let body = le + 1
+    let k = body >> 6
+    let keep = (NONE >> (body & 63)) << (body & 63)
+    // Only a line that leads with a backtick can close the block.
+    let w = m[k].stop & m[k].bt & keep
+    let end = n
+    let next = n
+    while true {
+        while w == 0 {
+            k += 1
+            if (k << 6) >= n { break }
+            w = m[k].stop & m[k].bt
+        }
+        if w == 0 { break }
+        let q = (k << 6) + w.trailing_zeros()
+        w &= w - 1
+        if q >= n { break }
+        let ls = q
+        while text[ls - 1] == ' ' { ls -= 1 }
+        if text[ls - 1] == '\n' && q - ls <= 3 && fence_close(text, m, q, '`', len) {
+            end = ls
+            next = next_newline(m, q) + 1
+            break
+        }
+    }
+    add(mut p, block(CODE | (info << 32), if body < end { body } else { end }, end))
+    next
+}
+
+/// Whether the line whose first non-blank byte is at `lead`, indented less than four columns,
+/// ends a paragraph before it. Setext underlines are not covered.
+@overflow(wrap)
+priv fn interrupts(text: [u8], m: [Mask], lead: u64) -> bool {
+    let c = text[lead]
+    let d = text[lead + 1]
+    match c {
+        '>' => true,
+        '#' => heading(text, lead, next_newline(m, lead)).head != 0,
+        '`' | '~' => d == c && fence_open(text, m, lead, next_newline(m, lead)) != 0,
+        '<' => html_start(text, lead, next_newline(m, lead), false) != 0,
+        '-' | '*' | '_' => {
+            let stop: u64 = 0
+            is_rule(text, lead, mut stop) || (c != '_' && marker(text, lead, true).len != 0)
+        }
+        '+' => marker(text, lead, true).len != 0,
+        _ => is(c, C_DIGIT) && marker(text, lead, true).len != 0,
+    }
+}
+
+/// A paragraph or setext heading at the top level, from `a`. Returns where the next block may
+/// start.
+@overflow(wrap)
+priv fn paragraph(text: [u8], m: [Mask], n: u64, a: u64, mut p: Blocks) -> u64 {
+    let q = a
+    let end = n - 1
+    let next = n
+    let level: u64 = 0
+    while true {
+        q = next_stop(m, q + 1)
+        if q >= n { break }
+        let c = text[q]
+        let ls = q
+        while text[ls - 1] == ' ' { ls -= 1 }
+        if c == '\n' {
+            while text[ls - 1] != '\n' { ls -= 1 }
+            end = ls - 1
+            next = q + 1
+            break
+        }
+        // A tab among the leading blanks reaches the fourth column.
+        if q - ls >= 4 || text[ls - 1] != '\n' { continue }
+        if c == '=' || c == '-' {
+            level = setext(text, q)
+            if level != 0 {
+                end = ls - 1
+                next = next_newline(m, q) + 1
+                break
+            }
+        }
+        if c != '=' && interrupts(text, m, q) {
+            end = ls - 1
+            next = ls
+            break
+        }
+    }
+    let from = a
+    let to = trim_end(text, a, end)
+    if text[a] == '[' {
+        from = refs_define(mut p.refs, text, a, to)
+        if from >= to { return if level == 0 { next } else { orphan_underline(text, m, n, end + 1, mut p) } }
+    }
+    add(mut p, block(heading_of(level), from, to))
+    next
+}
+
+/// The setext underline from `ls` on, when all the text above it was definitions. It is a thematic
+/// break or text, but never an empty list item: the reference implementations all treat it as if
+/// the paragraph were still there.
+@overflow(wrap)
+priv fn orphan_underline(text: [u8], m: [Mask], n: u64, ls: u64, mut p: Blocks) -> u64 {
+    let lead = skip_blanks(text, ls)
+    let stop: u64 = 0
+    if is_rule(text, lead, mut stop) { ls } else { paragraph(text, m, n, lead, mut p) }
+}
+
+/// The unread rest of a line: `rem` columns of a partly consumed tab, then the byte at `off`.
+/// `col` is the column where those start.
+@derive(Copy)
+priv struct Cursor { off: u64, col: u64, rem: u64 }
+
+/// The first byte that is not blank, and the columns before it.
+@derive(Copy)
+priv struct Dent { at: u64, cols: u64 }
+
+@inline(always) @overflow(wrap)
+priv fn indent(text: [u8], c: Cursor) -> Dent {
+    let at = c.off
+    let col = c.col + c.rem
+    while true {
+        if text[at] == ' ' { col += 1 } else if text[at] == '\t' { col += 4 - (col & 3) } else { break }
+        at += 1
+    }
+    Dent { at, cols: col - c.col }
+}
+
+/// Consumes up to `n` columns of blanks.
+@inline(always) @overflow(wrap)
+priv fn eat(text: [u8], c: Cursor, n: u64) -> Cursor {
+    let off = c.off
+    let col = c.col
+    let rem = c.rem
+    let left = n
+    while left > 0 {
+        if rem > 0 {
+            rem -= 1
+        } else if text[off] == ' ' {
+            off += 1
+        } else if text[off] == '\t' {
+            off += 1
+            rem = 3 - (col & 3)
+        } else {
+            break
+        }
+        col += 1
+        left -= 1
+    }
+    Cursor { off, col, rem }
+}
+
+/// Appends a line of the open code or HTML block.
+@overflow(wrap)
+priv fn add_span(mut p: Blocks, a: u64, b: u64, pad: u64) {
+    let from = std.num.min<u64>(a, b).to_u32()
+    let k = p.spans.len()
+    if k > p.first && pad == 0 && p.leaf != .Indented && p.spans[k - 1].b + 1 == from {
+        p.spans[k - 1].b = b.to_u32()
+    } else {
+        p.spans.push(Span { a: from, b: b.to_u32(), pad: pad.to_u32() })
+    }
+}
+
+/// Joins the lines of `spans[a..b]` with newlines at the front of `out`, padded for the kernels.
+@overflow(wrap)
+priv fn join_spans(text: [u8], spans: [Span], a: u64, b: u64, mut out: Vec<u8>) -> u64 {
+    let size: u64 = 0
+    for i in a..b { size += (spans[i].b - spans[i].a).to_u64() + 1 }
+    ensure(mut out, size + 4 * PAD)
+    let o: u64 = 0
+    for i in a..b {
+        o = copy(text, spans[i].a.to_u64(), spans[i].b.to_u64(), mut out, o)
+        out[o] = '\n'
+        o += 1
+    }
+    let len = o - 1
+    for _ in 0u64..2 * PAD { out[o] = '\n'; o += 1 }
+    len
+}
+
+/// Ends the open paragraph as a paragraph, or a heading when `level` is not 0. Returns whether
+/// anything but link reference definitions was in it.
+@overflow(wrap)
+priv fn end_para(text: [u8], mut p: Blocks, level: u64) -> bool {
+    p.leaf = .Idle
+    let last = p.spans.len()
+    if last > p.first {
+        let end = p.spans[last - 1]
+        p.spans[last - 1].b = trim_end(text, end.a.to_u64(), end.b.to_u64()).to_u32()
+        let first = p.first
+        if text[p.spans[first].a.to_u64()] == '[' {
+            let len = join_spans(text, p.spans, first, last, mut p.joined)
+            let from = refs_define(mut p.refs, p.joined, 0, len)
+            if from >= len { return false }
+            for i in 0u64..from { if p.joined[i] == '\n' { first += 1 } }
+        }
+        if last - first == 1 {
+            let s = p.spans[first]
+            add(mut p, block(heading_of(level), s.a.to_u64(), s.b.to_u64()))
+        } else {
+            add(mut p, block(heading_of(level) | F_SPANS, first, last))
+        }
+        return true
+    }
+    let from = p.pa
+    let to = trim_end(text, from, p.pb)
+    if text[from] == '[' {
+        from = refs_define(mut p.refs, text, from, to)
+        if from >= to { return false }
+    }
+    add(mut p, block(heading_of(level), from, to))
+    true
+}
+
+@overflow(wrap)
+priv fn close_leaf(text: [u8], mut p: Blocks) {
+    match p.leaf {
+        .Idle => return,
+        .Para => { let _ = end_para(text, mut p, 0) }
+        .Indented => {
+            let last = p.spans.len()
+            while last > p.first && text[skip_blanks(text, p.spans[last - 1].a.to_u64())] == '\n' { last -= 1 }
+            add(mut p, block(CODE | F_SPANS, p.first, last))
+        }
+        .Fence => { add(mut p, block(CODE | F_SPANS | (p.info << 32), p.first, p.spans.len())) }
+        .Html => { add(mut p, block(HTML | F_SPANS, p.first, p.spans.len())) }
+    }
+    p.leaf = .Idle
+}
+
+/// Closes the open leaf and every container from index `depth` on.
+@overflow(wrap)
+priv fn close_to(text: [u8], mut p: Blocks, depth: u64) {
+    close_leaf(text, mut p)
+    while p.conts.len() > depth {
+        let last = p.conts.len() - 1
+        if p.conts[last].item {
+            add(mut p, block(END_ITEM, 0, 0))
+            add(mut p, block(END_LIST | (p.list[p.conts[last].list].head & (F_LOOSE | F_ORDERED)), 0, 0))
+        } else {
+            add(mut p, block(END_QUOTE, 0, 0))
+            p.quotes -= 1
+        }
+        p.conts.truncate(last)
+    }
+}
+
+@inline(always)
+priv fn loosen(mut p: Blocks, list: u64) { p.list[list].head = p.list[list].head | F_LOOSE }
+
+/// Makes way for a new block inside the first `depth` containers: closes everything deeper, and
+/// makes the list loose if a blank line sets the block apart from another in its item.
+@overflow(wrap)
+priv fn begin(text: [u8], mut p: Blocks, depth: u64) {
+    close_to(text, mut p, depth)
+    if depth == 0 { return }
+    let c = p.conts[depth - 1]
+    if !c.item { return }
+    if c.used && p.blank && depth - 1 >= p.floor { loosen(mut p, c.list) }
+    p.conts[depth - 1].used = true
+}
+
+priv fn begin_leaf(text: [u8], mut p: Blocks, depth: u64, leaf: Leaf) {
+    begin(text, mut p, depth)
+    p.leaf = leaf
+    p.first = p.spans.len()
+}
+
+/// Parses line by line from `from`, with any containers and leaves, and returns at the first line
+/// that starts with nothing open.
+@overflow(wrap)
+priv fn nested(text: [u8], m: [Mask], n: u64, from: u64, mut p: Blocks) -> u64 {
+    let pos = from
+    // A thematic break cannot start before this offset.
+    let no_rule: u64 = 0
+    p.blank = false
+    p.floor = 0
+    while pos < n {
+        let le = next_newline(m, pos)
+        let cur = Cursor { off: pos, col: 0, rem: 0 }
+        let depth: u64 = 0
+        let floor: u64 = 0
+        let dent = indent(text, cur)
+        // Columns the items so far have taken. They are eaten in one go, as only a quote marker
+        // moves the text.
+        let taken: u64 = 0
+        while depth < p.conts.len() {
+            let c = p.conts[depth]
+            if c.item {
+                if dent.cols < c.width {
+                    if dent.at != le || !c.used { break }
+                    // A blank line keeps the indentation past the item's content column.
+                    taken += dent.cols
+                    dent.cols = 0
+                } else {
+                    if dent.at == le && !c.used { break }
+                    taken += c.width
+                    dent.cols -= c.width
+                }
+            } else {
+                if dent.cols > 3 || text[dent.at] != '>' { break }
+                cur = eat(text, Cursor { off: dent.at + 1, col: cur.col + taken + dent.cols + 1, rem: 0 }, 1)
+                taken = 0
+                floor = depth + 1
+                dent = indent(text, cur)
+            }
+            depth += 1
+        }
+        if taken > 0 { cur = eat(text, cur, taken) }
+        let all = depth == p.conts.len()
+        if all {
+            match p.leaf {
+                .Fence => {
+                    if dent.cols <= 3 && text[dent.at] == p.fence && fence_close(text, m, dent.at, p.fence, p.fence_len) {
+                        close_leaf(text, mut p)
+                    } else {
+                        cur = eat(text, cur, p.fence_indent)
+                        add_span(mut p, cur.off, le, cur.rem)
+                    }
+                    p.blank = false
+                    pos = le + 1
+                    if depth == 0 && p.leaf == .Idle { return pos }
+                    continue
+                }
+                .Html => {
+                    if p.html < 6 || dent.at != le {
+                        add_span(mut p, cur.off, le, cur.rem)
+                        if p.html < 6 && html_end(p.html, text, dent.at, le) != NONE { close_leaf(text, mut p) }
+                        p.blank = false
+                        pos = le + 1
+                        if depth == 0 && p.leaf == .Idle { return pos }
+                        continue
+                    }
+                    close_leaf(text, mut p)
+                }
+                .Indented => {
+                    if dent.cols >= 4 || dent.at == le {
+                        cur = eat(text, cur, 4)
+                        add_span(mut p, cur.off, le, cur.rem)
+                        p.blank = dent.at == le
+                        p.floor = floor
+                        pos = le + 1
+                        continue
+                    }
+                    close_leaf(text, mut p)
+                }
+                _ => {}
+            }
+        } else if depth == 0 && p.leaf != .Para && dent.at != le {
+            // Nothing continues here. Unless the next item of the list starts, neither does
+            // anything at the top level need this parser.
+            let c = text[dent.at]
+            if dent.cols < 4 && !(p.conts[0].item && (c == p.conts[0].delim || is(c, C_DIGIT))) && !p.general {
+                close_to(text, mut p, 0)
+                return pos
+            }
+        }
+        // A paragraph this line may continue in place, not lazily.
+        let here = all && p.leaf == .Para
+        let opened = false
+        let done = false
+        while dent.at != le {
+            if dent.cols >= 4 {
+                if p.leaf == .Para { break }
+                begin_leaf(text, mut p, depth, .Indented)
+                cur = eat(text, cur, 4)
+                add_span(mut p, cur.off, le, cur.rem)
+                done = true
+                break
+            }
+            let c = text[dent.at]
+            if !is(c, C_START) { break }
+            if c == '>' {
+                begin(text, mut p, depth)
+                add(mut p, block(QUOTE, 0, 0))
+                p.conts.push(Cont { item: false })
+                p.quotes += 1
+                depth += 1
+                floor = depth
+                cur = eat(text, Cursor { off: dent.at + 1, col: cur.col + dent.cols + 1, rem: 0 }, 1)
+                dent = indent(text, cur)
+                here = false
+                opened = true
+                continue
+            }
+            if c == '#' {
+                let b = heading(text, dent.at, le)
+                if b.head != 0 {
+                    begin(text, mut p, depth)
+                    add(mut p, b)
+                    done = true
+                }
+                break
+            }
+            if c == '`' || c == '~' {
+                let k = fence_open(text, m, dent.at, le)
+                if k == 0 { break }
+                begin_leaf(text, mut p, depth, .Fence)
+                p.fence = c
+                p.fence_len = k
+                p.fence_indent = dent.cols
+                p.info = dent.at + k
+                done = true
+                break
+            }
+            if c == '<' {
+                let kind = html_start(text, dent.at, le, p.leaf != .Para)
+                if kind == 0 { break }
+                begin_leaf(text, mut p, depth, .Html)
+                p.html = kind
+                add_span(mut p, cur.off, le, cur.rem)
+                if kind < 6 && html_end(kind, text, dent.at, le) != NONE { close_leaf(text, mut p) }
+                done = true
+                break
+            }
+            if here && (c == '=' || c == '-') {
+                let level = setext(text, dent.at)
+                if level != 0 {
+                    if end_para(text, mut p, level) { done = true; break }
+                    // The paragraph was all definitions. This line is text or a thematic break.
+                }
+            }
+            if (c == '-' || c == '*' || c == '_') && dent.at >= no_rule {
+                if is_rule(text, dent.at, mut no_rule) {
+                    begin(text, mut p, depth)
+                    add(mut p, block(RULE, 0, 0))
+                    done = true
+                    break
+                }
+            }
+            let k = marker(text, dent.at, here)
+            if k.len == 0 { break }
+            if !opened && depth < p.conts.len() && p.conts[depth].item && p.conts[depth].delim == k.delim {
+                close_to(text, mut p, depth + 1)
+                if p.blank && depth >= p.floor { loosen(mut p, p.conts[depth].list) }
+                add(mut p, block(END_ITEM, 0, 0))
+            } else {
+                begin(text, mut p, depth)
+                let ordered: u64 = if is(c, C_DIGIT) { F_ORDERED } else { 0 }
+                p.conts.push(Cont { item: true, delim: k.delim, list: p.list.len() })
+                add(mut p, block(LIST | ordered, k.start, 0))
+            }
+            add(mut p, block(ITEM, 0, 0))
+            cur = Cursor { off: dent.at + k.len, col: cur.col + dent.cols + k.len, rem: 0 }
+            let width = dent.cols + k.len
+            dent = indent(text, cur)
+            let gap: u64 = if dent.at == le || dent.cols > 4 { 1 } else { dent.cols }
+            cur = eat(text, cur, gap)
+            p.conts[depth].width = width + gap
+            p.conts[depth].used = false
+            depth += 1
+            dent = indent(text, cur)
+            here = false
+            opened = true
+        }
+        pos = le + 1
+        if done {
+            p.blank = false
+            if depth == 0 && p.leaf == .Idle { return pos }
+            continue
+        }
+        if dent.at == le {
+            if !all && !opened && p.conts[depth].item {
+                // A blank line right after an empty item ends the item but not its list.
+                p.conts[depth].width = NONE >> 1
+                close_leaf(text, mut p)
+                p.blank = true
+                p.floor = floor
+                continue
+            }
+            if !all || p.leaf == .Para || opened { close_to(text, mut p, depth) }
+            // An item that starts with a blank line is not followed by one.
+            p.blank = !(opened && depth > 0 && p.conts[depth - 1].item)
+            p.floor = floor
+            if depth == 0 && p.conts.len() == 0 { return pos }
+            continue
+        }
+        if p.leaf == .Para && !opened {
+            if p.quotes > 0 || p.spans.len() > p.first {
+                p.spans.push(Span { a: dent.at.to_u32(), b: le.to_u32(), pad: 0 })
+            } else {
+                p.pb = le
+            }
+        } else {
+            begin_leaf(text, mut p, depth, .Para)
+            p.pa = dent.at
+            p.pb = le
+            if p.quotes > 0 { p.spans.push(Span { a: dent.at.to_u32(), b: le.to_u32(), pad: 0 }) }
+        }
+        p.blank = false
+    }
+    close_to(text, mut p, 0)
+    n
+}

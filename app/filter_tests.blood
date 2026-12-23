@@ -1,0 +1,126 @@
+namespace app
+
+priv fn f_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_pure(mut st, move mm)
+    c
+}
+
+priv fn seed3(rel: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at: u64 = 0u64
+    for i in 0u64..rel.len() { if rel.byte(i) == '/' { at = i } }
+    if at > 0u64 { std.sys.Fs.make_dir_all("sandbox_notes/${rel[0u64..at]}")? } else { std.sys.Fs.make_dir_all("sandbox_notes")? }
+    std.sys.Fs.write("sandbox_notes/${rel}", std.bytes.of_str("# x\n"))?
+}
+
+priv fn tree_state() -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    seed3("welcome.md")?
+    seed3("rock_world/minerals/hematite.md")?
+    seed3("rock_world/minerals/garnet.md")?
+    seed3("rock_world/traders/hoyt.md")?
+    seed3("rock_world/lore.md")?
+    seed3("other/z.md")?
+    init_state()
+}
+
+priv fn type_into_filter(mut s: State, text: str) {
+    let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let id = filter_id()
+    w.input_with(mut s, ui.Input.Focus { id }, draw, f_on)
+    for i in 0u64..text.len() {
+        let ch: view str = text[i..i + 1u64]
+        w.input_with(mut s, ui.Input.Commit { text: ch.to_owned(), composed: false }, draw, f_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+}
+
+priv fn labels(s: State) -> str {
+    let out: str = ""
+    for r in tree_rows(s) { out.push("${r.depth}${if r.folder { "D" } else { "F" }}:${r.label} ") }
+    out
+}
+
+test "tree: folders start collapsed, toggle opens and closes, leaves show only the filename" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = tree_state()?
+        assert labels(s) == "0D:other 0D:rock_world 0F:welcome.md "
+        update(mut s, Msg.Toggle("rock_world"))
+        assert labels(s) == "0D:other 0D:rock_world 1F:lore.md 1D:minerals 1D:traders 0F:welcome.md "
+        update(mut s, Msg.Toggle("rock_world/minerals"))
+        assert labels(s).contains("2F:garnet.md 2F:hematite.md")
+        update(mut s, Msg.Toggle("rock_world"))
+        assert labels(s) == "0D:other 0D:rock_world 0F:welcome.md "
+        update(mut s, Msg.Toggle("rock_world"))
+        assert labels(s).contains("2F:garnet.md")
+    }
+}
+
+test "tree: opening a note auto-expands all ancestor folders" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = tree_state()?
+        update(mut s, Msg.Open("rock_world/minerals/hematite.md"))
+        assert s.open.len() == 2u64
+        assert labels(s).contains("2F:hematite.md") && !labels(s).contains("hoyt")
+    }
+}
+
+test "filter: multi-segment queries typed as real Commit events match the full relative path, case-insensitively" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = tree_state()?
+        type_into_filter(mut s, "minerals/hem")
+        assert s.filter == "minerals/hem" && visible_files(s).len() == 1u64
+        let s2 = tree_state()?
+        type_into_filter(mut s2, "rock_world/traders")
+        assert s2.filter == "rock_world/traders" && visible_files(s2).len() == 1u64
+        let s3 = tree_state()?
+        type_into_filter(mut s3, "GARNET")
+        assert visible_files(s3).len() == 1u64
+        let s4 = tree_state()?
+        type_into_filter(mut s4, "hematite")
+        assert visible_files(s4).len() == 1u64
+        let s5 = tree_state()?
+        type_into_filter(mut s5, "Rock_World/Minerals/")
+        assert visible_files(s5).len() == 2u64
+        let s6 = tree_state()?
+        type_into_filter(mut s6, "rock_world\\traders ")
+        assert visible_files(s6).len() == 1u64
+    }
+}
+
+test "filter: shows only matches and their ancestors, all expanded, without touching the user's expanded set" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = tree_state()?
+        update(mut s, Msg.Toggle("other"))
+        update(mut s, Msg.Filter("hem"))
+        assert labels(s) == "0D:rock_world 1D:minerals 2F:hematite.md "
+        assert s.open.len() == 1u64 && s.open[0u64] == "other"
+        update(mut s, Msg.Filter(""))
+        assert labels(s) == "0D:other 1F:z.md 0D:rock_world 0F:welcome.md "
+        assert s.open.len() == 1u64
+    }
+}
+
+test "filter: the field is vertically centred in the 30px search row and the icon sits left of it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = tree_state()?
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let row_id = ui.key("root").child("body").child("side").child("searchrow")
+        let .Some(ri) = w.slab.shown.find(row_id) else { assert false; return }
+        let .Some(fi) = w.slab.shown.find(filter_id()) else { assert false; return }
+        let .Some(mi) = w.slab.shown.find(row_id.child("mag")) else { assert false; return }
+        let row = w.slab.shown.laid[ri]
+        let fld = w.slab.shown.laid[fi]
+        let mag = w.slab.shown.laid[mi]
+        assert row.h == 30.0 && fld.h == 28.0
+        let top = fld.y - row.y
+        let bot = (row.y + row.h) - (fld.y + fld.h)
+        assert top - bot < 1.01 && bot - top < 1.01
+        let mtop = mag.y - row.y
+        let mbot = (row.y + row.h) - (mag.y + mag.h)
+        assert mtop - mbot < 1.01 && mbot - mtop < 1.01
+        assert mag.x + mag.w < fld.x
+    }
+}

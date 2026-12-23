@@ -1,0 +1,328 @@
+namespace app
+
+priv fn seed2(rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("sandbox_notes")?
+    std.sys.Fs.write("sandbox_notes/${rel}", std.bytes.of_str(text))?
+}
+
+priv const DOC: str = "# A\n\npara one\npara two\n\n- x\n- y\n\nend\n"
+
+priv fn opened(move rel: str) -> State needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    seed2("a.md", DOC)?
+    seed2("b.md", "# B\n")?
+    seed2("crlf.md", "head\r\n\r\none\r\ntwo\r\n")?
+    let s = init_state()
+    update(mut s, Msg.Open(rel.clone()))
+    s
+}
+
+priv fn edit_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_pure(mut st, move mm)
+    if st.has_want {
+        c.focus(line_id(st.want))
+        st.has_want = false
+    }
+    c
+}
+
+priv fn send(mut w: ui.Scene<Msg>, mut s: State, move m: Msg) {
+    ui.dispatch_with(mut w, mut s, m, draw, edit_on)
+}
+
+priv fn inp(mut w: ui.Scene<Msg>, mut s: State, i: ui.Input) {
+    w.input_with(mut s, i, draw, edit_on)
+}
+
+test "keystrokes across lines commit as exactly one core undo step; Enter moves focus; Esc commits" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        let w = ui.Scene.open<Msg>(64, 1000.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        send(mut w, mut s, Msg.Activate(1u64))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.act && s.lines.len() == 2u64 && s.lines[0].value == "para one"
+        inp(mut w, mut s, ui.Input.Focus { id: line_id(0u64) })
+        for _k in 0u64..3u64 { inp(mut w, mut s, ui.Input.Commit { text: "Z", composed: false }) }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.lines[0].value == "ZZZpara one"
+        assert s.dirty() && !s.note.is_dirty() && s.note.undo_depth() == 0u64
+        inp(mut w, mut s, ui.Input.Key { key: .Enter })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.lines.len() == 3u64
+        assert s.lines[0].value == "ZZZ" && s.lines[1].value == "para one" && s.lines[2].value == "para two"
+        assert w.eph.focus == line_id(1u64)
+        inp(mut w, mut s, ui.Input.Key { key: .Escape })
+        assert !s.act && s.note.undo_depth() == 1u64 && s.note.is_dirty()
+        assert s.note.joined().contains("ZZZ")
+        assert s.note.undo_edit()
+        assert s.note.joined() == DOC
+    }
+}
+
+test "activate then Esc without edits changes zero bytes and stays clean" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        for i in 0u64..s.note.block_count() {
+            update(mut s, Msg.Activate(i))
+            assert s.act && !s.dirty()
+            update(mut s, Msg.EscEdit)
+            assert !s.act
+        }
+        assert s.note.joined() == DOC && s.note.undo_depth() == 0u64 && !s.dirty()
+    }
+}
+
+test "Enter splits at the caret and Backspace at column 0 joins; bytes are exact" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        update(mut s, Msg.Activate(1u64))
+        s.lines[0].select(4u64, 4u64)
+        update(mut s, Msg.Enter(0u64))
+        assert s.lines.len() == 3u64 && s.lines[0].value == "para" && s.lines[1].value == " one"
+        assert s.has_want && s.want == 1u64
+        assert s.lines[1].selection.caret == 0u64
+        update(mut s, Msg.Back(1u64))
+        assert s.lines.len() == 2u64 && s.lines[0].value == "para one" && s.want == 0u64
+        assert s.lines[0].selection.caret == 4u64
+        assert !s.edit_dirty()
+        update(mut s, Msg.Enter(0u64))
+        update(mut s, Msg.EscEdit)
+        assert s.note.joined() == "# A\n\npara\n one\npara two\n\n- x\n- y\n\nend\n"
+        assert s.note.undo_depth() == 1u64
+    }
+}
+
+test "CRLF blocks keep CRLF through an edit" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("crlf.md")?
+        update(mut s, Msg.Activate(1u64))
+        assert s.eol == "\r\n" && s.lines.len() == 2u64 && s.lines[0].value == "one"
+        s.lines[1].set("two!")
+        update(mut s, Msg.EscEdit)
+        assert s.note.joined() == "head\r\n\r\none\r\ntwo!\r\n"
+    }
+}
+
+test "Save commits the editor first and writes the bytes" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        update(mut s, Msg.Activate(3u64))
+        s.lines[0].set("the end")
+        assert s.dirty()
+        update(mut s, Msg.Save)
+        assert !s.act && !s.dirty()
+        assert std.sys.Fs.read_text("sandbox_notes/a.md")? == "# A\n\npara one\npara two\n\n- x\n- y\n\nthe end\n"
+    }
+}
+
+test "uncommitted editor text counts as dirty for the guard; Discard drops it, Cancel keeps it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        update(mut s, Msg.Activate(1u64))
+        s.lines[0].set("changed")
+        update(mut s, Msg.Open("b.md"))
+        assert s.pend is .Open && s.cur == "a.md" && s.act
+        update(mut s, Msg.GuardCancel)
+        assert s.act && s.lines[0].value == "changed" && s.dirty()
+        update(mut s, Msg.Open("b.md"))
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "b.md" && !s.act && !s.dirty()
+        assert std.sys.Fs.read_text("sandbox_notes/a.md")? == DOC
+    }
+}
+
+test "clicking another block commits the first (one undo) and mounts the second" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        update(mut s, Msg.Activate(1u64))
+        s.lines[0].set("one")
+        s.lines[1].set("two")
+        update(mut s, Msg.Activate(3u64))
+        assert s.note.undo_depth() == 1u64 && s.act && s.lines[0].value == "end"
+        assert s.note.joined().contains("one\ntwo\n")
+    }
+}
+
+priv fn dirty_committed(mut s: State) {
+    update_pure(mut s, Msg.Activate(1u64))
+    s.lines[0].set("EDITED")
+    update_pure(mut s, Msg.EscEdit)
+}
+
+test "Discard then failing Open reloads the current note from disk: clean, equals disk, nothing mounted" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        dirty_committed(mut s)
+        update(mut s, Msg.Activate(3u64))
+        s.lines[0].set("uncommitted")
+        assert s.dirty()
+        update(mut s, Msg.Open("b.md"))
+        assert s.pend is .Open
+        std.sys.Fs.remove("sandbox_notes/b.md")?
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "a.md" && s.pend is .None && !s.act
+        assert s.note.active_block() is .None
+        assert s.note.joined() == DOC && !s.dirty()
+        assert s.status.contains("open failed")
+        assert std.sys.Fs.read_text("sandbox_notes/a.md")? == DOC
+    }
+}
+
+test "Discard, failing Open, failing reload: the note keeps its edits and stays dirty (never clean with edits)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        dirty_committed(mut s)
+        update(mut s, Msg.Open("b.md"))
+        std.sys.Fs.remove("sandbox_notes/b.md")?
+        std.sys.Fs.remove("sandbox_notes/a.md")?
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "a.md" && s.note.joined().contains("EDITED")
+        assert s.dirty()
+        assert s.note.active_block() is .None
+    }
+}
+
+test "Discard then failing New (name exists) reloads from disk" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        dirty_committed(mut s)
+        update(mut s, Msg.NewToggle)
+        update(mut s, Msg.NewName("b.md"))
+        update(mut s, Msg.NewCreate)
+        assert s.pend is .New
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "a.md" && s.note.joined() == DOC && !s.dirty()
+    }
+}
+
+test "close request: clean quits, dirty prompts; Save or Discard then quit; Cancel stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        update(mut s, Msg.CloseReq)
+        assert s.quit && s.pend is .None
+        let d = opened("a.md")?
+        update(mut d, Msg.Activate(1u64))
+        d.lines[0].set("typed, not committed")
+        update(mut d, Msg.CloseReq)
+        assert !d.quit && d.pend is .Quit
+        update(mut d, Msg.GuardCancel)
+        assert !d.quit && d.pend is .None && d.act
+        update(mut d, Msg.CloseReq)
+        update(mut d, Msg.GuardSave)
+        assert d.quit && std.sys.Fs.read_text("sandbox_notes/a.md")?.contains("typed, not committed")
+        let x = opened("a.md")?
+        dirty_committed(mut x)
+        update(mut x, Msg.CloseReq)
+        update(mut x, Msg.GuardDiscard)
+        assert x.quit && std.sys.Fs.read_text("sandbox_notes/a.md")? == DOC
+    }
+}
+
+test "mixed EOL block: activate then Esc is zero-diff; an edit and Enter/Backspace keep the other EOLs" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let raw = "head\n\none\r\ntwo\nthree\r\nfour\n"
+        seed2("mix.md", raw)?
+        let s = init_state()
+        update(mut s, Msg.Open("mix.md"))
+        update(mut s, Msg.Activate(1u64))
+        assert s.lines.len() == 4u64 && s.lines[3].value == "four"
+        assert !s.edit_dirty()
+        update(mut s, Msg.EscEdit)
+        assert s.note.joined() == raw && s.note.undo_depth() == 0u64 && !s.dirty()
+        update(mut s, Msg.Activate(1u64))
+        s.lines[1].set("TWO")
+        update(mut s, Msg.EscEdit)
+        assert s.note.joined() == "head\n\none\r\nTWO\nthree\r\nfour\n"
+        update(mut s, Msg.Activate(1u64))
+        s.lines[0].select(1u64, 1u64)
+        update(mut s, Msg.Enter(0u64))
+        update(mut s, Msg.Back(1u64))
+        assert !s.edit_dirty()
+        s.lines[1].select(1u64, 1u64)
+        update(mut s, Msg.Enter(1u64))
+        update(mut s, Msg.EscEdit)
+        assert s.note.joined() == "head\n\none\r\nT\nWO\nthree\r\nfour\n"
+    }
+}
+
+priv fn chip_state(s: State) -> str {
+    let out: str = ""
+    for ln in s.rl { for lk in ln.links { out.push("${lk.target}=${if lk.path.len() > 0u64 { "ok" } else { "missing" }} ") } }
+    out
+}
+
+test "chips follow the in-memory note: a broken edit turns red on Esc, a fix turns it live again, undo restores" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        assert chip_state(s) == ""
+        update_pure(mut s, Msg.Activate(1u64))
+        s.lines[0].set("see [[b]]")
+        update_pure(mut s, Msg.EscEdit)
+        assert chip_state(s) == "b=ok " && !s.note.joined().is_empty() && s.dirty()
+        update_pure(mut s, Msg.Activate(1u64))
+        s.lines[0].set("see [[bb]] and [[b]]")
+        update_pure(mut s, Msg.EscEdit)
+        assert chip_state(s) == "bb=missing b=ok "
+        update_pure(mut s, Msg.Undo)
+        assert chip_state(s) == "b=ok "
+        update_pure(mut s, Msg.Undo)
+        assert chip_state(s) == ""
+        update_pure(mut s, Msg.Redo)
+        assert chip_state(s) == "b=ok "
+        assert std.sys.Fs.read_text("sandbox_notes/a.md")? == DOC
+    }
+}
+
+test "clicking a (missing) chip only sets a quiet status; the guard and the current note are untouched" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        dirty_committed(mut s)
+        assert s.dirty()
+        update(mut s, Msg.Missing("nope"))
+        assert s.status == "Target note not found: nope"
+        assert s.pend is .None && s.cur == "a.md" && s.dirty()
+    }
+}
+
+test "Split line button splits the last-focused line at its stored caret and focuses the new line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        let w = ui.Scene.open<Msg>(64, 1000.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        send(mut w, mut s, Msg.Activate(1u64))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        s.lines[1].select(4u64, 4u64)
+        s.foc = 1u64
+        send(mut w, mut s, Msg.SplitFocus)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.lines.len() == 3u64 && s.lines[1].value == "para" && s.lines[2].value == " two"
+        assert w.eph.focus == line_id(2u64)
+        update(mut s, Msg.EscEdit)
+        assert s.note.joined() == "# A\n\npara one\npara\n two\n\n- x\n- y\n\nend\n"
+    }
+}
+
+test "SplitFocus does nothing when no block is mounted" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = opened("a.md")?
+        update(mut s, Msg.SplitFocus)
+        assert !s.act && !s.dirty()
+    }
+}
+
+test "doc_title: frontmatter title, else first H1, else filename stem" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        seed2("fm.md", "---\ntitle: \"Quoted Name\"\n---\n# Other\n")?
+        seed2("h.md", "intro\n\n# Heading One\n")?
+        seed2("plain_note.md", "just text\n")?
+        let s = init_state()
+        update(mut s, Msg.Open("fm.md"))
+        assert doc_title(s.rl.clone(), s.cur.clone()) == "Quoted Name"
+        update(mut s, Msg.Open("h.md"))
+        assert doc_title(s.rl.clone(), s.cur.clone()) == "Heading One"
+        update(mut s, Msg.Open("plain_note.md"))
+        assert doc_title(s.rl.clone(), s.cur.clone()) == "plain_note"
+    }
+}

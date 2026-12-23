@@ -1,0 +1,777 @@
+namespace app
+
+pub enum Msg {
+    Activate(u64)
+    Line(u64, ui.FieldChange)
+    Enter(u64)
+    Back(u64)
+    LineUp(u64)
+    LineDown(u64)
+    EscEdit
+    Filter(str)
+    Open(str)
+    Save
+    Undo
+    Redo
+    SplitFocus
+    NewToggle
+    NewName(str)
+    NewCreate
+    GuardSave
+    GuardDiscard
+    GuardCancel
+    More
+    CloseReq
+    Toggle(str)
+    Missing(str)
+    NavPrev
+    NavNext
+    FocusFilter
+    BlurFilter
+    NewKey
+    HistBack
+    HistFwd
+    ToggleSide
+    SearchToggle
+    SearchClose
+    Search(str)
+    OpenHit(str, u64)
+    ToggleTheme
+    ThemeSwap
+    Noop
+}
+
+/// Pending action held behind the unsaved-changes prompt.
+@derive(Copy, Eq)
+pub enum Pend { None, Open, New, Quit, Hist }
+
+pub struct State {
+    files: Vec<str>
+    open: Vec<str>
+    filter: str
+    cur: str
+    note: core.Note
+    has_note: bool
+    rl: Vec<RLine>
+    snap: str
+    sig: Vec<core.BlockSpan>
+    shown: u64
+    status: str
+    fatal: str
+    new_open: bool
+    side_open: bool
+    new_name: str
+    new_err: str
+    pend: Pend
+    pend_path: str
+    act: bool
+    act_ix: u64
+    orig: str
+    eol: str
+    eols: Vec<str>
+    quit: bool
+    lines: Vec<ui.TextField>
+    has_want: bool
+    want: u64
+    foc: u64
+    fin: bool
+    load_ns: u64
+    has_load: bool
+    frames: Vec<u64>
+    fdur_ns: u64
+    now_ns: u64
+    hist: Vec<str>
+    hix: u64
+    pend_hix: u64
+    pend_hit: bool
+    pend_off: u64
+    foc_req: u8
+    out: Vec<str>
+    last_err: str
+    ix: core.Index
+    has_ix: bool
+    mentions: Vec<core.Backlink>
+    searching: bool
+    query: str
+    hits: Vec<core.Hit>
+    words: u64
+    theme: u8
+    fade: u8
+    fade_req: u8
+}
+
+pub fn page_blocks() -> u64 { 150u64 }
+
+pub fn State.new() -> State {
+    State {
+        files: [], open: [], filter: "", cur: "", note: core.Note.new(""), has_note: false, rl: [], snap: "", sig: [], shown: page_blocks(),
+        status: "", fatal: "", new_open: false, side_open: true, new_name: "", new_err: "", pend: .None, pend_path: "",
+        act: false, act_ix: 0u64, orig: "", eol: "\n", eols: [], quit: false, lines: [], has_want: false, want: 0u64, foc: 0u64, fin: false,
+        load_ns: 0u64, has_load: false, frames: [], fdur_ns: 0u64, now_ns: 0u64,
+        hist: [], hix: 0u64, pend_hix: 0u64, pend_hit: false, pend_off: 0u64, foc_req: 0u8, out: [], last_err: "",
+        ix: core.build_index([]), has_ix: false, mentions: [], searching: false, query: "", hits: [], words: 0u64, theme: 0u8, fade: 0u8, fade_req: 0u8,
+    }
+}
+
+pub fn err_text(e: core.VaultError) -> str {
+    match e {
+        .BadPath => "invalid path"
+        .Escape => "path escapes sandbox_notes/"
+        .NotFound => "not found"
+        .Exists => "a note with that name already exists"
+        .NotUtf8 => "file is not valid UTF-8"
+        .Io => "I/O error"
+    }
+}
+
+pub fn path_err_text(e: core.PathError) -> str {
+    match e {
+        .Empty => "name is empty"
+        .Absolute => "absolute paths are not allowed"
+        .Backslash => "backslashes are not allowed"
+        .Nul => "NUL byte in name"
+        .Control => "control character in name"
+        .Traversal => "'..' and '.' segments are not allowed"
+        .EmptySegment => "empty path segment"
+        .NotMarkdown => "name must be lowercase and end in .md"
+    }
+}
+
+priv fn spans_of(n: core.Note) -> Vec<core.BlockSpan> {
+    let out: Vec<core.BlockSpan> = []
+    for i in 0u64..n.block_count() { if n.span(i) is .Some(sp) { out.push(sp) } }
+    out
+}
+
+/// Full render of every block; also refreshes the snapshot the incremental path diffs against.
+pub fn State.rebuild(mut s: State) {
+    if s.has_note {
+        s.rl = render_note(s.note, s.files.clone())
+        let tv: view str = s.note.text_view()
+        s.snap = tv.to_owned()
+        s.sig = spans_of(s.note)
+        s.words = core.word_count(s.snap.clone())
+    } else {
+        s.rl = []
+        s.snap = ""
+        s.sig = []
+        s.words = 0u64
+    }
+}
+
+priv fn same_shape(o: core.BlockSpan, n: core.BlockSpan) -> bool {
+    o.start == n.start && o.end == n.end && o.body_end == n.body_end && o.kind == n.kind && o.level == n.level
+}
+
+/// Re-render only the blocks a text change touched. The common byte prefix bounds the change from the front: blocks
+/// ending at or before it with an unchanged span keep their lines. From the back, trailing blocks whose span is the
+/// old one shifted by the length delta, that start after the first changed byte, and whose whole text tail is
+/// byte-identical (one slice compare) keep their lines too, with only their `block` index shifted. If the tail
+/// compare fails the suffix is simply re-rendered. Falls back to `rebuild` when the snapshot is missing or stale
+/// (no note, no spans, snapshot length != last span end, or an empty new note).
+pub fn State.rerender(mut s: State) {
+    let oc: u64 = s.sig.len()
+    if !s.has_note || oc == 0u64 || s.sig[oc - 1u64].end != s.snap.len() { s.rebuild(); return }
+    let nsig: Vec<core.BlockSpan> = spans_of(s.note)
+    let nc: u64 = nsig.len()
+    if nc == 0u64 { s.rebuild(); return }
+    let nt: view str = s.note.text_view()
+    let ol: u64 = s.snap.len()
+    let nl: u64 = nt.len()
+    let mn: u64 = if ol < nl { ol } else { nl }
+    let p: u64 = 0u64
+    while p < mn && s.snap.byte(p) == nt.byte(p) { p = p + 1u64 }
+    let a: u64 = 0u64
+    while a < oc && a < nc && s.sig[a].end <= p && same_shape(s.sig[a], nsig[a]) { a = a + 1u64 }
+    let b: u64 = 0u64
+    while a + b < oc && a + b < nc {
+        let oi: u64 = oc - 1u64 - b
+        let ni: u64 = nc - 1u64 - b
+        if s.sig[oi].start <= p { break }
+        if nsig[ni].start + ol != s.sig[oi].start + nl || nsig[ni].end + ol != s.sig[oi].end + nl { break }
+        if nsig[ni].body_end + ol != s.sig[oi].body_end + nl { break }
+        if nsig[ni].kind != s.sig[oi].kind || nsig[ni].level != s.sig[oi].level { break }
+        b = b + 1u64
+    }
+    if b > 0u64 {
+        let ov: view str = s.snap[s.sig[oc - b].start..ol]
+        let nv: view str = nt[nsig[nc - b].start..nl]
+        if ov != nv { b = 0u64 }
+    }
+    let lo: u64 = 0u64
+    while lo < s.rl.len() && s.rl[lo].block < a { lo = lo + 1u64 }
+    let hi: u64 = lo
+    while hi < s.rl.len() && s.rl[hi].block < oc - b { hi = hi + 1u64 }
+    let files: Vec<str> = s.files.clone()
+    let mid: Vec<RLine> = []
+    for i in a..nc - b { render_one(s.note, i, files.clone(), mut mid) }
+    if nc == oc && mid.len() == hi - lo {
+        for k in 0u64..mid.len() { let _ = try std.Vec.replace(mut s.rl, lo + k, move mid[k].clone()) }
+        s.snap = nt.to_owned()
+        s.sig = nsig
+        s.words = core.word_count(s.snap.clone())
+        return
+    }
+    let out: Vec<RLine> = []
+    for i in 0u64..lo { out.push(s.rl[i].clone()) }
+    for ln in mid { out.push(ln.clone()) }
+    for i in hi..s.rl.len() {
+        let ln: RLine = s.rl[i].clone()
+        ln.block = if nc >= oc { ln.block + (nc - oc) } else { ln.block - (oc - nc) }
+        out.push(ln)
+    }
+    s.rl = out
+    s.snap = nt.to_owned()
+    s.sig = nsig
+    s.words = core.word_count(s.snap.clone())
+}
+
+/// Indices into `files` whose path contains the filter, case-insensitively.
+/// Case-insensitive query: surrounding spaces dropped, backslashes read as `/`.
+pub fn norm_query(f: str) -> str {
+    std.text.lower(std.text.trim(std.text.replace(f, "\\", "/")))
+}
+
+pub fn visible_files(s: State) -> Vec<u64> {
+    let q: str = norm_query(s.filter.clone())
+    let out: Vec<u64> = []
+    for i in 0u64..s.files.len() {
+        if q.len() == 0u64 || std.text.contains(std.text.lower(s.files[i].clone()), q.clone()) { out.push(i) }
+    }
+    out
+}
+
+/// Editor lines joined with the block's original line ending.
+pub fn State.edit_text(s: State) -> str {
+    let out: str = ""
+    for j in 0u64..s.lines.len() {
+        out.push(s.lines[j].value.clone())
+        if j + 1u64 < s.lines.len() { out.push(s.eols[j].clone()) }
+    }
+    out
+}
+
+/// True as soon as the mounted editor's text differs from the block body it was opened on.
+pub fn State.edit_dirty(s: State) -> bool { s.act && s.edit_text() != s.orig }
+
+pub fn State.dirty(s: State) -> bool { s.has_note && (s.note.is_dirty() || s.edit_dirty()) }
+
+priv fn lines_from(vals: Vec<str>) -> Vec<ui.TextField> {
+    let out: Vec<ui.TextField> = []
+    for v in vals { out.push(ui.TextField { value: v.clone() }) }
+    out
+}
+
+priv fn State.values(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for j in 0u64..s.lines.len() { out.push(s.lines[j].value.clone()) }
+    out
+}
+
+/// Unmount the editor. One core edit (one undo step) if the text changed; zero bytes change otherwise.
+pub fn State.commit_edit(mut s: State) {
+    if State.commit_quiet(mut s) { s.rerender(); s.reindex() }
+}
+
+/// Like `commit_edit` but leaves re-render and re-index to the caller. True when the text changed.
+priv fn State.commit_quiet(mut s: State) -> bool {
+    if !s.act { return false }
+    let body: str = s.edit_text()
+    let changed: bool = body != s.orig
+    if changed { let _ = s.note.edit_active_body(body) }
+    s.note.deactivate_block()
+    s.act = false
+    s.lines = []
+    s.eols = []
+    s.orig = ""
+    s.has_want = false
+    changed
+}
+
+priv fn State.reset_edit(mut s: State) {
+    s.act = false
+    s.lines = []
+    s.eols = []
+    s.orig = ""
+    s.has_want = false
+}
+
+/// Mount block `i` for editing (committing any other mounted block first).
+pub fn State.activate(mut s: State, i: u64) {
+    if !s.has_note { return }
+    if s.act && s.act_ix == i { return }
+    let .Some(sp) = s.note.span(i) else { return }
+    let start: u64 = sp.start
+    if s.act {
+        let prev: u64 = s.act_ix
+        let before: u64 = s.note.text_view().len()
+        s.commit_edit()
+        let after: u64 = s.note.text_view().len()
+        if prev < i {
+            start = if after >= before { start + (after - before) } else { start - (before - after) }
+        }
+    }
+    let b: u64 = s.note.block_at(start)
+    if !s.note.activate_block(b) { return }
+    let .Some(bs) = s.note.span(b) else { return }
+    let tv: view str = s.note.text_view()
+    let bv: view str = tv[bs.start..bs.body_end]
+    let body: str = bv.to_owned()
+    let vals: Vec<str> = []
+    let eols: Vec<str> = []
+    s.eol = "\n"
+    let first: bool = true
+    let pieces: Vec<str> = []
+    for piece in body.split("\n") { pieces.push(piece.clone()) }
+    for k in 0u64..pieces.len() {
+        let piece: str = pieces[k].clone()
+        let n: u64 = piece.len()
+        let last: bool = k + 1u64 == pieces.len()
+        if !last && n > 0u64 && piece.byte(n - 1u64) == '\r' {
+            let pv: view str = piece[0u64..n - 1u64]
+            vals.push(pv.to_owned())
+            eols.push("\r\n")
+            if first { s.eol = "\r\n"; first = false }
+        } else {
+            vals.push(piece.clone())
+            eols.push(if last { "" } else { "\n" })
+            if !last { first = false }
+        }
+    }
+    s.eols = eols
+    s.lines = lines_from(vals)
+    s.orig = body
+    s.act = true
+    s.act_ix = b
+    s.has_want = true
+    s.want = 0u64
+    s.foc = 0u64
+    s.fin = false
+}
+
+/// ui keeps the live caret in `w.eph` and only reports it through a FieldChange when the text changes, so after
+/// arrow keys or a click the app's `TextField.selection` is stale. Copy the live one onto the matching line field.
+pub fn sync_live(mut s: State, w: ui.Scene<Msg>) {
+    if !s.act { return }
+    for j in 0u64..s.lines.len() {
+        let id = line_id(j)
+        if w.eph.selection is .Some(sel) {
+            if sel.field == id { s.lines[j].select(sel.anchor.to_u64(), sel.head.to_u64()); return }
+        }
+        if w.eph.caret is .Some(c) {
+            if c.field == id { s.lines[j].select(c.at.to_u64(), c.at.to_u64()); return }
+        }
+    }
+}
+
+priv fn State.split_line(mut s: State, j: u64) {
+    if j >= s.lines.len() { return }
+    let v: str = s.lines[j].value.clone()
+    let c: u64 = s.lines[j].selection.caret
+    if c > v.len() { c = v.len() }
+    let lv: view str = v[0u64..c]
+    let rv: view str = v[c..v.len()]
+    let out: Vec<str> = []
+    let oe: Vec<str> = []
+    let own: str = s.eols[j].clone()
+    let left: str = if own.len() > 0u64 { own.clone() } else if j > 0u64 { s.eols[j - 1u64].clone() } else { s.eol.clone() }
+    for k in 0u64..s.lines.len() {
+        if k == j {
+            out.push(lv.to_owned()); oe.push(left.clone())
+            out.push(rv.to_owned()); oe.push(own.clone())
+        } else {
+            out.push(s.lines[k].value.clone()); oe.push(s.eols[k].clone())
+        }
+    }
+    s.eols = oe
+    s.lines = lines_from(out)
+    s.lines[j + 1u64].select(0u64, 0u64)
+    s.has_want = true
+    s.want = j + 1u64
+    s.foc = j + 1u64
+}
+
+priv fn State.join_prev(mut s: State, j: u64) {
+    if j == 0u64 || j >= s.lines.len() { return }
+    let plen: u64 = s.lines[j - 1u64].value.len()
+    let out: Vec<str> = []
+    let oe: Vec<str> = []
+    for k in 0u64..s.lines.len() {
+        if k == j { continue }
+        if k == j - 1u64 {
+            out.push("${s.lines[k].value}${s.lines[j].value}")
+            oe.push(s.eols[j].clone())
+        } else {
+            out.push(s.lines[k].value.clone()); oe.push(s.eols[k].clone())
+        }
+    }
+    s.eols = oe
+    s.lines = lines_from(out)
+    s.lines[j - 1u64].select(plen, plen)
+    s.has_want = true
+    s.want = j - 1u64
+    s.foc = j - 1u64
+}
+
+/// Backlinks of the open note, minus its own self-links (cached; the index is not touched per frame).
+pub fn State.refresh_mentions(mut s: State) {
+    let out: Vec<core.Backlink> = []
+    if s.has_ix && s.has_note {
+        for b in core.backlinks(s.ix, s.cur.clone()) { if b.source != s.cur { out.push(b.clone()) } }
+    }
+    s.mentions = out
+}
+
+/// Re-index only the open note from its in-memory text, then refresh its mentions and any live search.
+pub fn State.reindex(mut s: State) {
+    if !s.has_ix || !s.has_note { return }
+    let tv: view str = s.note.text_view()
+    s.ix = core.Index.update(s.ix, s.cur.clone(), tv.to_owned())
+    s.refresh_mentions()
+    s.run_search()
+}
+
+/// Search the index for the current query (limit 200). Empty query, no hits.
+pub fn State.run_search(mut s: State) {
+    s.hits = if s.has_ix && s.query.len() > 0u64 { core.search(s.ix, s.query.clone(), 200u64) } else { [] }
+}
+
+/// Re-list the vault. Fails soft: the error goes into `status`.
+pub fn refresh_files(mut s: State) needs { std.sys.Fs } {
+    let r = try core.vault_list()
+    if r.is_err() { let e = r.err(); if e is .Some(x) { s.status = "list failed: ${err_text(x)}" }; return }
+    s.files = r.ok() ?? []
+}
+
+pub fn init_state() -> State needs { std.sys.Fs } {
+    let s = State.new()
+    let present: bool = core.vault_present()
+    if !present {
+        s.fatal = "sandbox_notes/ was not found in the current directory. Launch Bloodmark from the repository root."
+        s.out.push(fatal_line())
+        return s
+    }
+    refresh_files(mut s)
+    let r = try core.index_vault()
+    if r.is_ok() { s.ix = r.ok() ?? core.build_index([]); s.has_ix = true }
+    s
+}
+
+pub fn do_open(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let t0: u64 = std.sys.Clock.now()
+    let r = try core.vault_load(path)
+    if r.is_err() { let e = r.err(); if e is .Some(x) { s.status = "open failed: ${err_text(x)}"; s.last_err = vault_reason(x) }; return false }
+    let n: core.Note = r.ok() ?? core.Note.new("")
+    s.note = n
+    s.has_note = true
+    s.cur = path.clone()
+    expand_ancestors(mut s, path.clone())
+    s.reset_edit()
+    s.shown = page_blocks()
+    s.status = ""
+    s.rebuild()
+    s.refresh_mentions()
+    s.load_ns = std.sys.Clock.now() - t0
+    s.has_load = true
+    s.out.push(ready_line(path, s.load_ns, s.note.block_count()))
+    true
+}
+
+/// Record a visit: drop the forward entries, append `path` (unless it is already the current entry).
+pub fn State.hist_push(mut s: State, path: str) {
+    if s.hist.len() > 0u64 && s.hist[s.hix] == path { return }
+    let keep: Vec<str> = []
+    if s.hist.len() > 0u64 { for i in 0u64..s.hix + 1u64 { keep.push(s.hist[i].clone()) } }
+    keep.push(path.clone())
+    s.hist = keep
+    s.hix = s.hist.len() - 1u64
+}
+
+/// Open as a new visit (history entry on success).
+pub fn do_visit(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !do_open(mut s, path.clone()) { return false }
+    s.hist_push(path)
+    true
+}
+
+/// Open `path`, or hold it behind the unsaved-changes prompt.
+pub fn request_open(mut s: State, path: str) needs { std.sys.Fs, std.sys.Clock } {
+    if s.dirty() { s.pend = .Open; s.pend_path = path.clone(); s.pend_hit = false } else { let _ = do_visit(mut s, path.clone()) }
+}
+
+/// Leaves of the sidebar tree as currently shown (respects the filter and collapsed folders).
+pub fn leaf_paths(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in tree_rows(s) { if !r.folder { out.push(r.path.clone()) } }
+    out
+}
+
+/// Previous (`next == false`) or next visible leaf; first/last when the current note is not in the list.
+pub fn step_target(s: State, next: bool) -> Option<str> {
+    let leaves: Vec<str> = leaf_paths(s)
+    if leaves.len() == 0u64 { return .None }
+    let at: u64 = leaves.len()
+    if s.has_note { for i in 0u64..leaves.len() { if leaves[i] == s.cur { at = i } } }
+    if at == leaves.len() { return .Some(if next { leaves[0u64].clone() } else { leaves[leaves.len() - 1u64].clone() }) }
+    if next { if at + 1u64 < leaves.len() { return .Some(leaves[at + 1u64].clone()) } } else { if at > 0u64 { return .Some(leaves[at - 1u64].clone()) } }
+    .None
+}
+
+/// Back (`fwd == false`) or forward through visited notes, without adding entries.
+pub fn hist_go(mut s: State, fwd: bool) needs { std.sys.Fs, std.sys.Clock } {
+    if s.hist.len() == 0u64 { return }
+    let to: u64 = s.hix
+    if fwd { if s.hix + 1u64 >= s.hist.len() { return }; to = s.hix + 1u64 } else { if s.hix == 0u64 { return }; to = s.hix - 1u64 }
+    let path: str = s.hist[to].clone()
+    if s.dirty() { s.pend = .Hist; s.pend_path = path; s.pend_hix = to; return }
+    if do_open(mut s, path) { s.hix = to }
+}
+
+pub fn do_create(mut s: State, name: str) -> bool needs { std.sys.Fs } {
+    let stem: str = core.path_stem(name)
+    let r = try core.vault_create(name, "# ${core.path_base(stem)}\n\n")
+    if r.is_err() { let e = r.err(); if e is .Some(x) { s.new_err = err_text(x) }; return false }
+    let n: core.Note = r.ok() ?? core.Note.new("")
+    s.note = n
+    s.has_note = true
+    s.cur = name.clone()
+    expand_ancestors(mut s, name.clone())
+    s.reset_edit()
+    s.shown = page_blocks()
+    s.new_open = false
+    s.new_name = ""
+    s.new_err = ""
+    s.status = "created ${name}"
+    refresh_files(mut s)
+    s.rebuild()
+    s.reindex()
+    s.hist_push(name.clone())
+    true
+}
+
+/// Save the current note. True on success; on failure the error is shown and the note stays dirty.
+pub fn do_save(mut s: State) -> bool needs { std.sys.Fs } {
+    if !s.has_note { return true }
+    s.commit_edit()
+    let r = try core.vault_save(mut s.note, s.cur)
+    if r.is_err() { let e = r.err(); if e is .Some(x) { s.status = "save failed: ${err_text(x)}" }; return false }
+    s.status = "saved ${s.cur}"
+    true
+}
+
+/// Make sure the block containing byte `off` of the open note is within the rendered window.
+priv fn State.reveal(mut s: State, off: u64) {
+    let b: u64 = s.note.block_at(off)
+    if b >= s.shown { s.shown = b + page_blocks() }
+}
+
+/// Run the action held behind the prompt. True when it succeeded.
+priv fn run_pending(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let p: Pend = s.pend
+    let path: str = s.pend_path.clone()
+    let hit: bool = s.pend_hit
+    let off: u64 = s.pend_off
+    s.pend = .None
+    s.pend_path = ""
+    s.pend_hit = false
+    if p is .Open {
+        if !do_visit(mut s, path) { return false }
+        if hit { s.reveal(off) }
+        return true
+    }
+    if p is .Hist { if do_open(mut s, path) { s.hix = s.pend_hix; return true }; return false }
+    if p is .New { return do_create(mut s, path) }
+    if p is .Quit { s.quit = true }
+    true
+}
+
+/// True discard: drop the editor, unmount the core block, run the pending action; if that fails, reload the
+/// current note from disk. If the reload fails too, the in-memory note is kept (and stays dirty if it was).
+priv fn discard_and_run(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    s.reset_edit()
+    s.note.deactivate_block()
+    let loaded: bool = false
+    let dn: core.Note = core.Note.new("")
+    let at: str = s.cur.clone()
+    if s.has_note {
+        let d = try core.vault_load(at.clone())
+        if d.is_ok() {
+            loaded = true
+            dn = d.ok() ?? core.Note.new("")
+            if s.has_ix {
+                let dv: view str = dn.text_view()
+                s.ix = core.Index.update(s.ix, at.clone(), dv.to_owned())
+            }
+        }
+    }
+    if run_pending(mut s) { return }
+    if !s.has_note || !loaded || s.cur != at { return }
+    s.note = dn
+    s.rebuild()
+    s.reindex()
+}
+
+/// Messages that never touch the vault (editor, filter, navigation of the window). Callable without `needs`.
+pub fn is_pure(m: Msg) -> bool {
+    match m {
+        .Activate(_) => true
+        .Line(_, _) => true
+        .Enter(_) => true
+        .Back(_) => true
+        .LineUp(_) => true
+        .LineDown(_) => true
+        .EscEdit => true
+        .Filter(_) => true
+        .NewToggle => true
+        .NewName(_) => true
+        .GuardCancel => true
+        .More => true
+        .CloseReq => true
+        .Undo => true
+        .Redo => true
+        .SplitFocus => true
+        .Toggle(_) => true
+        .Missing(_) => true
+        .Noop => true
+        .FocusFilter => true
+        .BlurFilter => true
+        .NewKey => true
+        .ToggleSide => true
+        .ToggleTheme => true
+        .ThemeSwap => true
+        .SearchToggle => true
+        .SearchClose => true
+        .Search(_) => true
+        _ => false
+    }
+}
+
+pub fn update_pure(mut s: State, move msg: Msg) {
+    match move msg {
+        .Activate(i) => { s.activate(i) }
+        .Line(j, change) => { if j < s.lines.len() { s.foc = j; s.fin = false; let _ = s.lines[j].apply_change(change) } }
+        .Enter(j) => { s.split_line(j) }
+        .SplitFocus => { if s.act { s.split_line(s.foc) } }
+        .Back(j) => { s.join_prev(j) }
+        .LineUp(j) => { if j > 0u64 && j < s.lines.len() { s.has_want = true; s.want = j - 1u64; s.foc = j - 1u64 } }
+        .LineDown(j) => { if j + 1u64 < s.lines.len() { s.has_want = true; s.want = j + 1u64; s.foc = j + 1u64 } }
+        .EscEdit => { s.commit_edit() }
+        .Filter(t) => { s.filter = t; s.fin = true }
+        .NewToggle => { s.new_open = !s.new_open; if s.new_open { s.side_open = true }; s.new_err = "" }
+        .NewName(t) => { s.new_name = t; s.new_err = ""; s.fin = true }
+        .GuardCancel => { s.pend = .None; s.pend_path = ""; s.pend_hit = false }
+        .More => { s.shown = s.shown + page_blocks() }
+        .Undo => {
+            let ch: bool = State.commit_quiet(mut s)
+            if s.has_note && s.note.undo_edit() { s.rerender(); s.reindex(); s.status = "" } else { if ch { s.rerender(); s.reindex() }; s.status = "Nothing to undo" }
+        }
+        .Redo => {
+            let ch: bool = State.commit_quiet(mut s)
+            if s.has_note && s.note.redo_edit() { s.rerender(); s.reindex(); s.status = "" } else { if ch { s.rerender(); s.reindex() }; s.status = "Nothing to redo" }
+        }
+        .Missing(name) => { s.status = "Target note not found: ${name}" }
+        .Toggle(p) => {
+            let at: u64 = s.open.len()
+            for i in 0u64..s.open.len() { if s.open[i] == p { at = i } }
+            if at < s.open.len() {
+                let keep: Vec<str> = []
+                for i in 0u64..s.open.len() { if i != at { keep.push(s.open[i].clone()) } }
+                s.open = keep
+            } else { s.open.push(p) }
+        }
+        .FocusFilter => { s.side_open = true; s.foc_req = 1u8; s.fin = true }
+        .BlurFilter => { s.foc_req = 3u8; s.fin = false }
+        .ToggleSide => { s.side_open = !s.side_open }
+        .ToggleTheme => { if s.fade == 0u8 { s.fade = 1u8; s.fade_req = 1u8 } }
+        .ThemeSwap => { s.theme = if s.theme == 0u8 { 1u8 } else { 0u8 }; s.fade = 0u8; s.fade_req = 0u8 }
+        .SearchToggle => {
+            if s.searching { s.searching = false; s.query = ""; s.hits = []; s.fin = false; s.foc_req = 3u8 } else { s.searching = true; s.side_open = true; s.new_open = false; s.fin = true; s.foc_req = 4u8 }
+        }
+        .SearchClose => { s.searching = false; s.query = ""; s.hits = []; s.fin = false; s.foc_req = 3u8 }
+        .Search(t) => { s.query = t; s.fin = true; s.run_search() }
+        .NewKey => { s.side_open = true; s.new_open = true; s.new_err = ""; s.foc_req = 2u8 }
+        .CloseReq => { if s.dirty() { s.pend = .Quit; s.pend_path = "" } else { s.quit = true } }
+        _ => {}
+    }
+}
+
+pub fn update(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
+    if is_pure(msg) { update_pure(mut s, move msg); return }
+    match move msg {
+        .Open(path) => {
+            request_open(mut s, path)
+        }
+        .OpenHit(path, off) => {
+            request_open(mut s, path.clone())
+            if s.pend is .Open { s.pend_hit = true; s.pend_off = off } else if s.has_note && s.cur == path { s.reveal(off) }
+        }
+        .NavPrev => { if s.pend is .None { if step_target(s, false) is .Some(p) { request_open(mut s, p) } } }
+        .NavNext => { if s.pend is .None { if step_target(s, true) is .Some(p) { request_open(mut s, p) } } }
+        .HistBack => { if s.pend is .None { hist_go(mut s, false) } }
+        .HistFwd => { if s.pend is .None { hist_go(mut s, true) } }
+        .Save => { if do_save(mut s) && !(s.pend is .None) { let _ = run_pending(mut s) } }
+        .NewCreate => {
+            let name: str = s.new_name.clone()
+            let pe = core.path_error(name)
+            if pe is .Some(e) { s.new_err = path_err_text(e); return }
+            if s.dirty() { s.pend = .New; s.pend_path = name } else { let _ = do_create(mut s, name) }
+        }
+        .GuardSave => { if do_save(mut s) { let _ = run_pending(mut s) } }
+        .GuardDiscard => { discard_and_run(mut s) }
+        _ => {}
+    }
+}
+
+pub struct TRow { path: str, label: str, depth: u64, folder: bool, open: bool }
+
+pub fn is_open(s: State, path: str) -> bool {
+    if norm_query(s.filter.clone()).len() > 0u64 { return true }
+    for p in s.open { if p == path { return true } }
+    false
+}
+
+priv fn path_segs(p: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for seg in p.split("/") { out.push(seg.clone()) }
+    out
+}
+
+/// Indented folder tree over the visible files. A filter forces every shown folder open without touching `open`.
+pub fn tree_rows(s: State) -> Vec<TRow> {
+    let out: Vec<TRow> = []
+    let prev: Vec<str> = []
+    for ix in visible_files(s) {
+        let path: str = s.files[ix].clone()
+        let segs: Vec<str> = path_segs(path.clone())
+        let fp: Vec<str> = []
+        let acc: str = ""
+        for d in 0u64..segs.len() - 1u64 {
+            acc = if d == 0u64 { segs[d].clone() } else { "${acc}/${segs[d]}" }
+            fp.push(acc.clone())
+        }
+        let common: u64 = 0u64
+        while common < fp.len() && common < prev.len() && fp[common] == prev[common] { common = common + 1u64 }
+        let shown: bool = true
+        for d in 0u64..fp.len() {
+            if d >= common && shown {
+                out.push(TRow { path: fp[d].clone(), label: segs[d].clone(), depth: d, folder: true, open: is_open(s, fp[d].clone()) })
+            }
+            if !is_open(s, fp[d].clone()) { shown = false }
+        }
+        if shown { out.push(TRow { path: path.clone(), label: segs[segs.len() - 1u64].clone(), depth: fp.len(), folder: false, open: false }) }
+        prev = fp
+    }
+    out
+}
+
+/// Expand every ancestor folder of `path` (used when a note opens).
+pub fn expand_ancestors(mut s: State, path: str) {
+    let acc: str = ""
+    let segs: Vec<str> = path_segs(path)
+    for d in 0u64..segs.len() - 1u64 {
+        acc = if d == 0u64 { segs[d].clone() } else { "${acc}/${segs[d]}" }
+        let have: bool = false
+        for p in s.open { if p == acc { have = true } }
+        if !have { s.open.push(acc.clone()) }
+    }
+}

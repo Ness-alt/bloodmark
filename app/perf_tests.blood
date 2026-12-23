@@ -1,0 +1,112 @@
+namespace app
+
+/// Read-only timing harness over the real stress note (reads sandbox_notes/, never writes).
+test "perf: giant_ledger.md load, render cache, first frame" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let t0: u64 = std.sys.Clock.now()
+        let s = init_state()
+        if s.fatal.len() > 0u64 { dbg("no sandbox_notes from test cwd"); return }
+        let t1: u64 = std.sys.Clock.now()
+        do_open(mut s, "rock_world/stress/giant_ledger.md")
+        let t2: u64 = std.sys.Clock.now()
+        let blocks: u64 = s.note.block_count()
+        let lines: u64 = s.rl.len()
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let t3: u64 = std.sys.Clock.now()
+        let nodes: u64 = w.slab.v.decl.len()
+        let ms_init: u64 = (t1 - t0) / 1_000_000u64
+        let ms_open: u64 = (t2 - t1) / 1_000_000u64
+        let ms_frame: u64 = (t3 - t2) / 1_000_000u64
+        let a = dbg("PERF blocks=${blocks} lines=${lines} nodes=${nodes} init_ms=${ms_init} open_ms=${ms_open} frame_ms=${ms_frame}")
+        assert blocks > 1000u64
+    }
+}
+
+/// commit_edit on block 10 of the 7,500-block stress note: the Esc / block-switch latency.
+test "perf: commit_edit on giant_ledger block 10" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let s = init_state()
+        if s.fatal.len() > 0u64 { dbg("no sandbox_notes from test cwd"); return }
+        do_open(mut s, "rock_world/stress/giant_ledger.md")
+        s.activate(10u64)
+        s.lines[0u64].value = "${s.lines[0u64].value} edited"
+        let t0: u64 = std.sys.Clock.now()
+        s.commit_edit()
+        let t1: u64 = std.sys.Clock.now()
+        let us: u64 = (t1 - t0) / 1_000u64
+        let a = dbg("PERF commit_edit_us=${us}")
+        assert s.note.is_dirty()
+        // Bound is 25 ms. History: 153 ms (full re-render), ~23 ms (incremental render, full span re-parse), ~11 ms
+        // with incremental span recompute in core (Note.deactivate_block). Roughly 2x headroom for CI noise.
+        assert us < 25_000u64
+        let full: Vec<RLine> = render_note(s.note, s.files.clone())
+        assert same_rl(full, s.rl)
+    }
+}
+
+/// Index.update and search on the real vault. History (same machine): see DECISIONS D7 addendum.
+test "perf: Index.update and search on the real vault" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let r = try core.index_vault()
+        if r.is_err() { dbg("no sandbox_notes from test cwd"); return }
+        let ix: core.Index = r.ok() ?? core.build_index([])
+        let hero: u64 = 0u64
+        let most: u64 = 0u64
+        let tgt: u64 = 0u64
+        let tmost: u64 = 0u64
+        for k in 0u64..ix.paths.len() {
+            if ix.fwd[k].len() > most { most = ix.fwd[k].len(); hero = k }
+            if ix.back[k].len() > tmost { tmost = ix.back[k].len(); tgt = k }
+        }
+        let hp: str = ix.paths[hero].clone()
+        let ht: str = ix.texts[hero].clone()
+        let t0: u64 = std.sys.Clock.now()
+        let ix1: core.Index = core.Index.update(ix, hp.clone(), ht)
+        let t1: u64 = std.sys.Clock.now()
+        let syn: str = ""
+        let stem: str = core.path_stem(ix.paths[tgt].clone())
+        for _k in 0u64..50u64 { syn.push("See [[${stem}]] here.\n") }
+        let ix2: core.Index = core.Index.update(ix, hp.clone(), syn)
+        let t2: u64 = std.sys.Clock.now()
+        let hits: Vec<core.Hit> = core.search(ix, "garnet", 200u64)
+        let t3: u64 = std.sys.Clock.now()
+        let best: u64 = t3 - t2
+        // Best of three: a single run is noisy when the whole suite runs in parallel.
+        for _r in 0u64..2u64 {
+            let ta: u64 = std.sys.Clock.now()
+            let again: Vec<core.Hit> = core.search(ix, "garnet", 200u64)
+            let tb: u64 = std.sys.Clock.now()
+            assert again.len() == 200u64
+            if tb - ta < best { best = tb - ta }
+        }
+        let gl: Vec<(str, str)> = []
+        for k in 0u64..ix.paths.len() { if ix.paths[k] == "rock_world/stress/giant_ledger.md" { gl.push((ix.paths[k].clone(), ix.texts[k].clone())) } }
+        let gix: core.Index = core.build_index(gl)
+        let t4: u64 = std.sys.Clock.now()
+        let ghits: Vec<core.Hit> = core.search(gix, "garnet", 200u64)
+        let t5: u64 = std.sys.Clock.now()
+        let gbest: u64 = t5 - t4
+        for _r in 0u64..2u64 {
+            let ta: u64 = std.sys.Clock.now()
+            let again: Vec<core.Hit> = core.search(gix, "garnet", 200u64)
+            let tb: u64 = std.sys.Clock.now()
+            assert again.len() == 200u64
+            if tb - ta < gbest { gbest = tb - ta }
+        }
+        let upd_hero: u64 = (t1 - t0) / 1_000u64
+        let upd_syn: u64 = (t2 - t1) / 1_000u64
+        let srch: u64 = best / 1_000u64
+        let srch_gl: u64 = gbest / 1_000u64
+        let a = dbg("PERF notes=${ix.paths.len()} hero=${hp} links=${most} target_backlinks=${tmost} update_hero_us=${upd_hero} update_syn50_us=${upd_syn} search_hits=${hits.len()} search_us=${srch} ledger_hits=${ghits.len()} ledger_search_us=${srch_gl}")
+        assert ix1.paths.len() == ix.paths.len()
+        assert ix2.fwd[hero].len() == 50u64
+        assert hits.len() == 200u64
+        assert ghits.len() == 200u64
+        assert upd_hero < 20_000u64
+        assert upd_syn < 20_000u64
+        assert srch < 30_000u64
+        assert srch_gl < 30_000u64
+    }
+}

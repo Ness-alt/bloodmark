@@ -1,0 +1,7 @@
+/// Numbers, byte sizes, durations and times as text people can read, and back again.
+/// Vendored from infinitytmbots/humanize.blood @ 50f3ed0 (MIT); `toolchain` pin moved to the workspace.
+Package {
+    name: "humanize"
+    version: "0.1.0"
+    caps: []
+}

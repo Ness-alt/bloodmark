@@ -1,0 +1,100 @@
+namespace app
+
+/// Test-rig hooks: `--open <rel>` in, one-line `BLOODMARK_*` records out on stdout. Local only, never networked.
+/// Every other argument (e.g. the ui host's `--headless-render <png>`, `--frames N`) is ignored here.
+pub fn parse_open(args: Vec<str>) -> Option<str> {
+    let n: u64 = args.len()
+    for i in 0u64..n {
+        let a: str = args[i].clone()
+        if a == "--open" { return .Some(if i + 1u64 < n { args[i + 1u64].clone() } else { "" }) }
+        if a.starts_with("--open=") {
+            let v: view str = a[7u64..a.len()]
+            return .Some(v.to_owned())
+        }
+    }
+    .None
+}
+
+/// `--theme <name>` / `--theme=<name>`; "" when absent. Only "cinnabar" is acted on (the default is Bloodmark).
+pub fn parse_theme(args: Vec<str>) -> str {
+    let n: u64 = args.len()
+    for i in 0u64..n {
+        let a: str = args[i].clone()
+        if a == "--theme" { return if i + 1u64 < n { args[i + 1u64].clone() } else { "" } }
+        if a.starts_with("--theme=") {
+            let v: view str = a[8u64..a.len()]
+            return v.to_owned()
+        }
+    }
+    ""
+}
+
+/// Spaces and control bytes become `_` so a record always stays one line of `key=value` fields.
+pub fn line_safe(t: str) -> str {
+    let out: str = ""
+    for i in 0u64..t.len() {
+        let c: u8 = t.byte(i)
+        if c <= 32u8 || c == 127u8 { out.push("_") } else {
+            let one: view str = t[i..i + 1u64]
+            out.push(one.to_owned())
+        }
+    }
+    out
+}
+
+pub fn ready_line(path: str, load_ns: u64, blocks: u64) -> str {
+    "BLOODMARK_READY note=${line_safe(path)} load_ms=${fmt_ms(load_ns)} blocks=${blocks}"
+}
+
+pub fn error_line(path: str, reason: str) -> str {
+    "BLOODMARK_ERROR open=${line_safe(path)} reason=${reason}"
+}
+
+pub fn fatal_line() -> str { "BLOODMARK_ERROR fatal=no_sandbox" }
+
+pub fn vault_reason(e: core.VaultError) -> str {
+    match e {
+        .BadPath => "bad_path"
+        .Escape => "escape"
+        .NotFound => "not_found"
+        .Exists => "exists"
+        .NotUtf8 => "not_utf8"
+        .Io => "io"
+    }
+}
+
+pub fn path_reason(e: core.PathError) -> str {
+    match e {
+        .Empty => "empty"
+        .Absolute => "absolute"
+        .Backslash => "backslash"
+        .Nul => "nul"
+        .Control => "control"
+        .Traversal => "traversal"
+        .EmptySegment => "empty_segment"
+        .NotMarkdown => "not_markdown"
+    }
+}
+
+/// `--open`: validate with `core.path_error`, then open through the normal visit (core guards + symlink checks).
+/// On any failure no note is opened, the status shows the error and an ERROR record is queued.
+pub fn cli_open(mut s: State, rel: str) needs { std.sys.Fs, std.sys.Clock } {
+    if s.fatal.len() > 0u64 { return }
+    let pe = core.path_error(rel.clone())
+    if pe is .Some(e) {
+        s.status = "open failed: ${path_err_text(e)}"
+        s.out.push(error_line(rel, path_reason(e)))
+        return
+    }
+    if !do_visit(mut s, rel.clone()) { s.out.push(error_line(rel, s.last_err.clone())) }
+}
+
+/// Write queued records to stdout (one line each) and clear the queue.
+pub fn flush_out(mut s: State) needs { std.sys.Stdio } {
+    if s.out.len() == 0u64 { return }
+    for l in s.out {
+        let r = try std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("${l}\n"))
+        if r.is_err() { break }
+    }
+    s.out = []
+}

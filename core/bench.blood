@@ -1,0 +1,71 @@
+namespace core
+
+// Checksums must not depend on the iteration count (bench adapts it to the clock), so each bench keeps the
+// LAST iteration's result in `acc` instead of summing.
+
+/// Synthetic stand-in for sandbox_notes/rock_world/stress/giant_ledger.md: `entries` x (heading, paragraph
+/// with a wikilink, list) = 3 x entries blocks. Pure, so the benches need no `Fs`.
+priv fn ledger_text(entries: u64) -> str {
+    let out: str = ""
+    for k in 0u64..entries {
+        out.push("## Entry ${k}\n\nHematite assay ${k} links [[note_${k % 50u64}]] and `code`.\n\n- basalt ${k}\n- obsidian\n\n")
+    }
+    out
+}
+
+priv fn vault_files(count: u64) -> Vec<(str, str)> {
+    let files: Vec<(str, str)> = []
+    for k in 0u64..count {
+        let body: str = ledger_text(8u64)
+        files.push(("rock_world/note_${k}.md", "# Note ${k}\n\nSee [[note_${(k + 1u64) % count}]] and [[note_${(k + 7u64) % count}|seven]].\n\n${body}"))
+    }
+    files
+}
+
+/// Open the 7,500-block ledger: full parse into spans.
+pub fn bench_ledger_load(mut b: std.perf.Bencher) -> u64 {
+    let text: str = ledger_text(2500u64)
+    let acc: u64 = 0u64
+    while b.step() {
+        let n: Note = Note.new(text.clone())
+        acc = n.block_count()
+    }
+    acc
+}
+
+/// Block commit on block 10 of the ledger: activate, edit, deactivate (incremental span recompute).
+pub fn bench_block_commit(mut b: std.perf.Bencher) -> u64 {
+    let n: Note = Note.new(ledger_text(2500u64))
+    let flip: bool = false
+    let acc: u64 = 0u64
+    while b.step() {
+        n.activate_block(10u64)
+        n.edit_active_body(if flip { "Hematite assay edited" } else { "Hematite assay again" })
+        n.deactivate_block()
+        flip = !flip
+        acc = n.block_count()
+    }
+    acc
+}
+
+/// Vault index build over 300 notes (link scan + backlinks).
+pub fn bench_index_build(mut b: std.perf.Bencher) -> u64 {
+    let files: Vec<(str, str)> = vault_files(300u64)
+    let acc: u64 = 0u64
+    while b.step() {
+        let ix: Index = build_index(files.clone())
+        acc = ix.paths.len()
+    }
+    acc
+}
+
+/// Vault-wide substring search over the 300-note index.
+pub fn bench_vault_search(mut b: std.perf.Bencher) -> u64 {
+    let ix: Index = build_index(vault_files(300u64))
+    let acc: u64 = 0u64
+    while b.step() {
+        let hits: Vec<Hit> = search(ix, "obsidian", 50u64)
+        acc = hits.len()
+    }
+    acc
+}

@@ -1,0 +1,1 @@
+Workspace { members: ["core", "app", "vendor/humanize", "vendor/nfd", "vendor/mrkdwn"] }

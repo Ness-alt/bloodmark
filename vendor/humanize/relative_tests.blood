@@ -1,0 +1,125 @@
+/// Tests for `relative` and `day`.
+namespace humanize.tests
+
+/// How a moment `seconds` before a fixed time reads at that time; negative is after it.
+priv fn seen(seconds: i64) -> str {
+    let now = std.time.Timestamp { ns: 1_800_000_000_000_000_000 }
+    humanize.relative(std.time.Timestamp { ns: now.ns - seconds * 1_000_000_000 }, now)
+}
+
+priv fn seen_short(seconds: i64) -> str {
+    let now = std.time.Timestamp { ns: 1_800_000_000_000_000_000 }
+    let then = std.time.Timestamp { ns: now.ns - seconds * 1_000_000_000 }
+    humanize.relative_with(then, now, humanize.RelativeOptions { style: .Short })
+}
+
+priv const REL_MINUTE: i64 = 60
+priv const REL_HOUR: i64 = 3_600
+priv const REL_DAY: i64 = 86_400
+
+test "relative reads as just now within ten seconds either way" {
+    assert seen(0) == "just now"
+    assert seen(9) == "just now"
+    assert seen(-9) == "just now"
+    assert seen(10) == "10 seconds ago"
+    assert seen(-10) == "in 10 seconds"
+}
+
+test "relative describes the past" {
+    assert seen(59) == "59 seconds ago"
+    assert seen(REL_MINUTE) == "1 minute ago"
+    assert seen(3 * REL_MINUTE) == "3 minutes ago"
+    assert seen(REL_HOUR) == "1 hour ago"
+    assert seen(5 * REL_HOUR) == "5 hours ago"
+    assert seen(REL_DAY) == "1 day ago"
+    assert seen(6 * REL_DAY) == "6 days ago"
+    assert seen(7 * REL_DAY) == "1 week ago"
+    assert seen(29 * REL_DAY) == "4 weeks ago"
+    assert seen(30 * REL_DAY) == "1 month ago"
+    assert seen(90 * REL_DAY) == "3 months ago"
+    assert seen(365 * REL_DAY) == "1 year ago"
+    assert seen(1_000 * REL_DAY) == "2 years ago"
+}
+
+test "relative describes the future" {
+    assert seen(-REL_MINUTE) == "in 1 minute"
+    assert seen(-2 * REL_HOUR) == "in 2 hours"
+    assert seen(-14 * REL_DAY) == "in 2 weeks"
+    assert seen(-800 * REL_DAY) == "in 2 years"
+}
+
+test "relative drops the part of a unit that has not finished" {
+    assert seen(2 * REL_MINUTE - 1) == "1 minute ago"
+    assert seen(2 * REL_HOUR - 1) == "1 hour ago"
+    assert seen(-(2 * REL_HOUR - 1)) == "in 1 hour"
+}
+
+test "relative never says 12 months" {
+    assert seen(359 * REL_DAY) == "11 months ago"
+    assert seen(360 * REL_DAY) == "11 months ago"
+    assert seen(365 * REL_DAY - 1) == "11 months ago"
+}
+
+test "relative has a short style" {
+    assert seen_short(3) == "just now"
+    assert seen_short(30) == "30s ago"
+    assert seen_short(5 * REL_MINUTE) == "5m ago"
+    assert seen_short(-3 * REL_HOUR) == "in 3h"
+    assert seen_short(2 * REL_DAY) == "2d ago"
+    assert seen_short(21 * REL_DAY) == "3w ago"
+    assert seen_short(60 * REL_DAY) == "2mo ago"
+    assert seen_short(-730 * REL_DAY) == "in 2y"
+}
+
+test "relative copes with the ends of the clock" {
+    let first = std.time.Timestamp { ns: std.i64.MIN }
+    let last = std.time.Timestamp { ns: std.i64.MAX }
+    assert humanize.relative(first, last) == "584 years ago"
+    assert humanize.relative(last, first) == "in 584 years"
+}
+
+test "relative counts spans longer than a signed duration in both directions" {
+    let a = std.time.Timestamp { ns: -4_730_400_000_000_000_000 }
+    let b = std.time.Timestamp { ns: 4_730_400_000_000_000_000 }
+    assert humanize.relative(a, b) == "300 years ago"
+    assert humanize.relative_with(b, a, humanize.RelativeOptions { style: .Short }) == "in 300y"
+}
+
+test "relative covers both sides of the epoch" {
+    let lo = std.time.Timestamp { ns: std.i64.MIN }
+    let hi = std.time.Timestamp { ns: std.i64.MAX }
+    let epoch = std.time.Timestamp { ns: 0 }
+    assert humanize.relative(lo, epoch) == "292 years ago"
+    assert humanize.relative(hi, epoch) == "in 292 years"
+    assert humanize.relative(lo, lo) == "just now"
+    assert humanize.relative(epoch, lo) == "in 292 years"
+    assert humanize.relative(std.time.Timestamp { ns: -60_000_000_000 }, std.time.Timestamp { ns: -1 }) == "59 seconds ago"
+}
+
+priv fn on(text: str) -> str fails { Malformed } {
+    humanize.day(std.time.parse_date(text)?, std.time.parse_date("2026-12-23")?)
+}
+
+test "day names the days next to today" {
+    assert on("2026-12-23")? == "today"
+    assert on("2026-12-22")? == "yesterday"
+    assert on("2026-12-24")? == "tomorrow"
+}
+
+test "day leaves the year out when it is this year" {
+    assert on("2026-12-21")? == "Dec 21"
+    assert on("2026-06-05")? == "Jun 5"
+    assert on("2026-12-31")? == "Dec 31"
+}
+
+test "day includes any other year" {
+    assert on("2027-01-01")? == "Jan 1, 2027"
+    assert on("2007-06-05")? == "Jun 5, 2007"
+}
+
+test "day crosses months and years" {
+    let new_year = std.time.parse_date("2027-01-01")?
+    assert humanize.day(std.time.parse_date("2026-12-31")?, new_year) == "yesterday"
+    let march = std.time.parse_date("2028-03-01")?
+    assert humanize.day(std.time.parse_date("2028-02-29")?, march) == "yesterday"
+}

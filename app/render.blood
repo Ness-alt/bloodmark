@@ -1,0 +1,207 @@
+namespace app
+
+@derive(Copy, Eq)
+pub enum LK { Para, Heading, Code, Quote, Bullet, Raw, Rule, Front, Table }
+
+/// A wikilink shown under its line. `path` is the resolved vault path, or "" when the target is missing.
+pub struct RLink { label: str, target: str, path: str }
+
+/// One rendered display line, derived from block `block` of the note.
+pub struct RLine { block: u64, kind: LK, level: u8, quote: u8, text: str, links: Vec<RLink> }
+
+pub fn trim_nl(s: str) -> str {
+    let n: u64 = s.len()
+    while n > 0u64 && (s.byte(n - 1u64) == '\n' || s.byte(n - 1u64) == '\r') { n = n - 1u64 }
+    let v: view str = s[0u64..n]
+    v.to_owned()
+}
+
+priv fn inline_plain(mut sc: md.Inlines, d: [u8]) -> str {
+    let out: str = ""
+    sc.parse(d, |inl: md.Inline| {
+        match inl {
+            .Text { text } => out.push(std.text.from_utf8_lossy(text))
+            .Code { text } => out.push(std.text.from_utf8_lossy(text))
+            .Autolink { text, .. } => out.push(std.text.from_utf8_lossy(text))
+            .Break { kind } => out.push(if kind is .Hard { "\n" } else { " " })
+            _ => {}
+        }
+    })
+    out
+}
+
+/// Text with wikilinks replaced by their label, plus the links in order.
+pub fn split_links(plain: str, files: Vec<str>) -> (str, Vec<RLink>) {
+    let links: Vec<RLink> = []
+    let disp: str = ""
+    let at: u64 = 0u64
+    for w in core.find_wikilinks(plain) {
+        let pre: view str = plain[at..w.start]
+        disp.push(pre)
+        let tv: view str = plain[w.target_start..w.target_end]
+        let target: str = tv.to_owned()
+        let hv: view str = plain[w.heading_start..w.heading_end]
+        let av: view str = plain[w.alias_start..w.alias_end]
+        let label: str = if w.has_alias { av.to_owned() } else if target.len() > 0u64 { target.clone() } else { hv.to_owned() }
+        disp.push(label.clone())
+        let path: str = core.resolve_link(files, target.clone())
+        links.push(RLink { label, target, path })
+        at = w.end
+    }
+    let rest: view str = plain[at..plain.len()]
+    disp.push(rest)
+    (disp, links)
+}
+
+priv fn push_line(mut out: Vec<RLine>, block: u64, kind: LK, level: u8, quote: u8, plain: str, files: Vec<str>) {
+    if kind is .Code || kind is .Raw || kind is .Front || kind is .Table {
+        out.push(RLine { block, kind, level, quote, text: trim_nl(plain), links: [] })
+        return
+    }
+    let (text, links) = split_links(plain, files)
+    out.push(RLine { block, kind, level, quote, text, links })
+}
+
+/// A GFM table delimiter row: only `|`, `-`, `:` and blanks, with at least one `-`.
+pub fn is_sep_row(row: str) -> bool {
+    let dash: bool = false
+    for i in 0u64..row.len() {
+        let b: u8 = row.byte(i)
+        if b == '-' { dash = true }
+        else if b != '|' && b != ':' && b != ' ' && b != '\t' { return false }
+    }
+    dash
+}
+
+priv fn trim_ws(s: str) -> str {
+    let a: u64 = 0u64
+    let e: u64 = s.len()
+    while a < e && (s.byte(a) == ' ' || s.byte(a) == '\t') { a = a + 1u64 }
+    while e > a && (s.byte(e - 1u64) == ' ' || s.byte(e - 1u64) == '\t') { e = e - 1u64 }
+    let v: view str = s[a..e]
+    v.to_owned()
+}
+
+/// Cells of one table row: split on unescaped `|` (`\|` becomes `|`), outer pipes dropped, cells trimmed.
+pub fn table_cells(line: str) -> Vec<str> {
+    let raw: Vec<str> = []
+    let cur: str = ""
+    let n: u64 = line.len()
+    let seg: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = line.byte(i)
+        if b == '\\' && i + 1u64 < n && line.byte(i + 1u64) == '|' {
+            let pv: view str = line[seg..i]
+            cur.push(pv)
+            cur.push("|")
+            i = i + 2u64
+            seg = i
+        } else if b == '|' {
+            let pv: view str = line[seg..i]
+            cur.push(pv)
+            raw.push(trim_ws(cur.clone()))
+            cur = ""
+            i = i + 1u64
+            seg = i
+        } else {
+            i = i + 1u64
+        }
+    }
+    let tv: view str = line[seg..n]
+    cur.push(tv)
+    raw.push(trim_ws(cur.clone()))
+    let t: str = trim_ws(line)
+    let lo: u64 = if t.starts_with("|") && raw.len() > 0u64 && raw[0u64].len() == 0u64 { 1u64 } else { 0u64 }
+    let hi: u64 = if t.ends_with("|") && raw.len() > lo && raw[raw.len() - 1u64].len() == 0u64 { raw.len() - 1u64 } else { raw.len() }
+    let out: Vec<str> = []
+    for k in lo..hi { out.push(raw[k].clone()) }
+    out
+}
+
+/// Frontmatter body `---\nkey: value\n---` as muted display lines (fences dropped).
+priv fn front_lines(body: str, block: u64, mut out: Vec<RLine>) {
+    for r in body.split("\n") {
+        let row: str = trim_nl(r.clone())
+        if row.len() == 0u64 || row == "---" || row == "..." { continue }
+        out.push(RLine { block, kind: .Front, level: 0u8, quote: 0u8, text: row, links: [] })
+    }
+}
+
+/// Parse block `src` with `md.parse_events` and append its display lines to `out`.
+pub fn render_block(src: str, block: u64, files: Vec<str>, mut out: Vec<RLine>) {
+    let qd: u64 = 0u64
+    let bullet: bool = false
+    md.parse_events(src, .Gfm, |batch: md.Batch, mut sc: md.Inlines| {
+        for i in 0u64..batch.events.len {
+            match batch.events[i] {
+                .Quote { count } => { qd = qd + count }
+                .EndQuote { count } => { qd = if qd >= count { qd - count } else { 0u64 } }
+                .Item { .. } => { bullet = true }
+                .Heading { level, text } => {
+                    push_line(mut out, block, .Heading, level.to_u8(), qd.to_u8(), inline_plain(mut sc, text.slice(batch.text)), files)
+                }
+                .Para { text, .. } => {
+                    let k: LK = if bullet { .Bullet } else if qd > 0u64 { .Quote } else { .Para }
+                    bullet = false
+                    push_line(mut out, block, k, 0u8, qd.to_u8(), inline_plain(mut sc, text.slice(batch.text)), files)
+                }
+                .Code { text, .. } => {
+                    push_line(mut out, block, .Code, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files)
+                }
+                .Raw { text } => {
+                    push_line(mut out, block, .Raw, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files)
+                }
+                .Table { text, .. } => {
+                    let head: bool = true
+                    for r in std.text.from_utf8_lossy(text.slice(batch.text)).split("\n") {
+                        let row: str = trim_nl(r.clone())
+                        if row.len() == 0u64 || is_sep_row(row.clone()) { continue }
+                        push_line(mut out, block, .Table, if head { 1u8 } else { 0u8 }, qd.to_u8(), row, files)
+                        head = false
+                    }
+                }
+                .Rule => { push_line(mut out, block, .Rule, 0u8, qd.to_u8(), "", files) }
+                _ => {}
+            }
+        }
+    })
+}
+
+/// Display lines for every block of `n`. A block that yields no line still gets an empty Para line so it can be clicked later.
+pub fn render_note(n: core.Note, files: Vec<str>) -> Vec<RLine> {
+    let out: Vec<RLine> = []
+    for i in 0u64..n.block_count() { render_one(n, i, files.clone(), mut out) }
+    out
+}
+
+/// Display lines of block `i` (never empty).
+pub fn render_one(n: core.Note, i: u64, files: Vec<str>, mut out: Vec<RLine>) {
+    let before: u64 = out.len()
+    if n.span(i) is .Some(sp) && sp.kind == core.BlockKind.Frontmatter {
+        front_lines(n.block_body(i), i, mut out)
+        if out.len() == before { out.push(RLine { block: i, kind: .Front, level: 0u8, quote: 0u8, text: "---", links: [] }) }
+    } else {
+        render_block(n.block_body(i), i, files, mut out)
+    }
+    if out.len() == before { out.push(RLine { block: i, kind: .Para, level: 0u8, quote: 0u8, text: "", links: [] }) }
+}
+
+/// Note title: frontmatter `title:`, else the first H1, else the filename stem.
+pub fn doc_title(rl: Vec<RLine>, cur: str) -> str {
+    for ln in rl {
+        if ln.kind is .Front && ln.text.starts_with("title:") {
+            let v: view str = ln.text[6u64..ln.text.len()]
+            let t: str = trim_ws(v.to_owned())
+            if t.len() >= 2u64 && (t.byte(0u64) == '"' || t.byte(0u64) == '\'') && t.byte(t.len() - 1u64) == t.byte(0u64) {
+                let q: view str = t[1u64..t.len() - 1u64]
+                t = q.to_owned()
+            }
+            if t.len() > 0u64 { return t }
+        }
+    }
+    for ln in rl {
+        if ln.kind is .Heading && ln.level == 1u8 && ln.text.len() > 0u64 { return ln.text.clone() }
+    }
+    core.path_stem(core.path_base(cur))
+}

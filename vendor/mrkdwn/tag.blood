@@ -1,0 +1,270 @@
+namespace mrkdwn
+
+/// For each thing a scanner searches ahead for, the leftmost offset from which the search is
+/// known to fail. It keeps a paragraph full of unclosed openers linear.
+priv const NO_MEMO: [u64; 6] = [NONE; 6]
+priv const M_COMMENT: u64 = 0
+priv const M_PI: u64 = 1
+priv const M_CDATA: u64 = 2
+priv const M_DECL: u64 = 3
+priv const M_DQUOTE: u64 = 4
+priv const M_SQUOTE: u64 = 5
+
+@overflow(wrap)
+priv fn find3(text: [u8], from: u64, b: u64, x: u8, y: u8, z: u8) -> u64 {
+    let at = from
+    while at + 2 < b {
+        at = std.bytes.find_byte(text, at, b, x)
+        if at + 2 >= b { return NONE }
+        if text[at + 1] == y && text[at + 2] == z { return at }
+        at += 1
+    }
+    NONE
+}
+
+@overflow(wrap)
+priv fn find2(text: [u8], from: u64, b: u64, x: u8, y: u8) -> u64 {
+    let at = from
+    while at + 1 < b {
+        at = std.bytes.find_byte(text, at, b, x)
+        if at + 1 >= b { return NONE }
+        if text[at + 1] == y { return at }
+        at += 1
+    }
+    NONE
+}
+
+/// Spaces, tabs and line endings.
+@inline(always) @overflow(wrap)
+priv fn skip_space(text: [u8], from: u64, b: u64) -> u64 {
+    let at = from
+    while at < b && (blank(text[at]) || text[at] == '\n') { at += 1 }
+    at
+}
+
+@overflow(wrap)
+priv fn tag_name(text: [u8], from: u64, b: u64) -> u64 {
+    if from >= b || !is(text[from], C_ALPHA) { return 0 }
+    let at = from + 1
+    while at < b && (is(text[at], C_ALNUM) || text[at] == '-') { at += 1 }
+    at
+}
+
+/// The rest of an open tag after its name. Returns the offset past `>`, or 0.
+@overflow(wrap)
+priv fn open_tag(text: [u8], from: u64, b: u64) -> u64 {
+    let i = from
+    while true {
+        let j = skip_space(text, i, b)
+        if j >= b { return 0 }
+        let c = text[j]
+        if c == '>' { return j + 1 }
+        if c == '/' { return if j + 1 < b && text[j + 1] == '>' { j + 2 } else { 0 } }
+        if j == i || !(is(c, C_ALPHA) || c == '_' || c == ':') { return 0 }
+        j += 1
+        while j < b && (is(text[j], C_ALNUM) || text[j] == '_' || text[j] == '.' || text[j] == ':' || text[j] == '-') { j += 1 }
+        i = j
+        let k = skip_space(text, j, b)
+        if k < b && text[k] == '=' {
+            k = skip_space(text, k + 1, b)
+            if k >= b { return 0 }
+            let quote = text[k]
+            if quote == '"' || quote == '\'' {
+                let e = std.bytes.find_byte(text, k + 1, b, quote)
+                if e >= b { return 0 }
+                i = e + 1
+            } else {
+                let e = k
+                while e < b {
+                    let d = text[e]
+                    if blank(d) || d == '\n' || d == '"' || d == '\'' || d == '=' || d == '<' || d == '>' || d == '`' { break }
+                    e += 1
+                }
+                if e == k { return 0 }
+                i = e
+            }
+        }
+    }
+    0
+}
+
+/// Inline raw HTML at `text[q] == '<'`. Returns its end, or 0.
+@overflow(wrap)
+priv fn raw_html(text: [u8], q: u64, b: u64, mut memo: [u64; 6]) -> u64 {
+    let j = q + 1
+    if j >= b { return 0 }
+    let c = text[j]
+    if is(c, C_ALPHA) { return open_tag(text, tag_name(text, j, b), b) }
+    if c == '/' {
+        let e = tag_name(text, j + 1, b)
+        if e == 0 { return 0 }
+        e = skip_space(text, e, b)
+        return if e < b && text[e] == '>' { e + 1 } else { 0 }
+    }
+    if c == '?' {
+        if j + 1 >= memo[M_PI] { return 0 }
+        let e = find2(text, j + 1, b, '?', '>')
+        if e == NONE { memo[M_PI] = j + 1; return 0 }
+        return e + 2
+    }
+    if c != '!' || j + 1 >= b { return 0 }
+    let d = text[j + 1]
+    if d == '-' && j + 2 < b && text[j + 2] == '-' {
+        if j + 3 < b && text[j + 3] == '>' { return j + 4 }
+        if j + 4 < b && text[j + 3] == '-' && text[j + 4] == '>' { return j + 5 }
+        if j + 3 >= memo[M_COMMENT] { return 0 }
+        let e = find3(text, j + 3, b, '-', '-', '>')
+        if e == NONE { memo[M_COMMENT] = j + 3; return 0 }
+        return e + 3
+    }
+    if d == '[' {
+        if !is_cdata(text, j + 1, b) || j + 8 >= memo[M_CDATA] { return 0 }
+        let e = find3(text, j + 8, b, ']', ']', '>')
+        if e == NONE { memo[M_CDATA] = j + 8; return 0 }
+        return e + 3
+    }
+    if is(d, C_ALPHA) {
+        if j + 1 >= memo[M_DECL] { return 0 }
+        let e = std.bytes.find_byte(text, j + 1, b, '>')
+        if e >= b { memo[M_DECL] = j + 1; return 0 }
+        return e + 1
+    }
+    0
+}
+
+@overflow(wrap)
+priv fn is_cdata(text: [u8], at: u64, b: u64) -> bool {
+    at + 7 <= b && text[at] == '[' && text[at + 1] == 'C' && text[at + 2] == 'D' && text[at + 3] == 'A'
+        && text[at + 4] == 'T' && text[at + 5] == 'A' && text[at + 6] == '['
+}
+
+@inline(always)
+priv fn is_mail_byte(c: u8) -> bool {
+    is(c, C_ALNUM) || (is(c, C_PUNCT) && c != '"' && c != '(' && c != ')' && c != ',' && c != ':' && c != ';'
+        && c != '<' && c != '>' && c != '@' && c != '[' && c != '\\' && c != ']')
+}
+
+/// An autolink at `text[q] == '<'`: its end doubled, plus 1 for an e-mail address, or 0.
+@overflow(wrap)
+priv fn autolink(text: [u8], q: u64, b: u64) -> u64 {
+    let j = q + 1
+    if j < b && is(text[j], C_ALPHA) {
+        let k = j + 1
+        while k < b && is(text[k], C_SCHEME) { k += 1 }
+        let n = k - j
+        if n >= 2 && n <= 32 && k < b && text[k] == ':' {
+            k += 1
+            while k < b {
+                let c = text[k]
+                if c == '>' { return (k + 1) * 2 }
+                if c <= ' ' || c == '<' || c == 0x7f { break }
+                k += 1
+            }
+        }
+    }
+    let k = j
+    while k < b && is_mail_byte(text[k]) { k += 1 }
+    if k == j || k >= b || text[k] != '@' { return 0 }
+    k += 1
+    while true {
+        let s = k
+        while k < b && k - s < 63 && (is(text[k], C_ALNUM) || text[k] == '-') { k += 1 }
+        if k == s || k >= b || text[s] == '-' || text[k - 1] == '-' { return 0 }
+        if text[k] == '>' { return (k + 1) * 2 + 1 }
+        if text[k] != '.' { return 0 }
+        k += 1
+    }
+    0
+}
+
+// The first eight bytes of the four names of start condition 1.
+priv const N_PRE: u64 = 0x65_7270
+priv const N_STYLE: u64 = 0x65_6c79_7473
+priv const N_SCRIPT: u64 = 0x7470_6972_6373
+priv const N_TEXTAREA: u64 = 0x6165_7261_7478_6574
+
+/// A tag name of `n` bytes, folded to lower case, its first eight bytes packed little-endian.
+@inline(always) @overflow(wrap)
+priv fn name_key(text: [u8], from: u64, n: u64) -> u64 {
+    // Setting bit 5 folds letters and leaves digits and `-` as they are.
+    let w = std.bytes.load_u64_le(text, from) | 0x2020_2020_2020_2020
+    if n >= 8 { w } else { w & ((1u64 << (n * 8)) - 1) }
+}
+
+/// The start condition (1 to 7) of the HTML block that `text[lead] == '<'` opens on the line
+/// ending at `le`, or 0. Condition 7 only counts if `any`.
+@overflow(wrap)
+priv fn html_start(text: [u8], lead: u64, le: u64, any: bool) -> u8 {
+    let j = lead + 1
+    let c = text[j]
+    if c == '!' {
+        if text[j + 1] == '-' && text[j + 2] == '-' { return 2 }
+        if is_cdata(text, j + 1, le) { return 5 }
+        return if is(text[j + 1], C_ALPHA) { 4 } else { 0 }
+    }
+    if c == '?' { return 3 }
+    let closing = c == '/'
+    let from = if closing { j + 1 } else { j }
+    let e = tag_name(text, from, le)
+    if e == 0 { return 0 }
+    let n = e - from
+    let key = name_key(text, from, n)
+    let after = text[e]
+    let ends = blank(after) || after == '>' || after == '\n'
+    let raw = (n == 3 && key == N_PRE) || (n == 5 && key == N_STYLE) || (n == 6 && key == N_SCRIPT) || (n == 8 && key == N_TEXTAREA)
+    if raw && !closing && ends { return 1 }
+    if n <= 10 && (ends || (after == '/' && text[e + 1] == '>')) {
+        let slot = (key * TAG_MUL) >> 56
+        if TAG_KEYS[slot] == key && TAG_LENS[slot].to_u64() == n {
+            // Only `blockquote` and `figcaption` run past eight bytes.
+            if n <= 8 { return 6 }
+            let x = text[from + 8] | 32
+            let y = text[from + 9] | 32
+            if (x == 't' && y == 'e') || (x == 'o' && y == 'n') { return 6 }
+        }
+    }
+    if !any { return 0 }
+    let end: u64 = 0
+    if closing {
+        end = skip_blanks(text, e)
+        if text[end] != '>' { return 0 }
+        end += 1
+    } else {
+        if raw { return 0 }
+        end = open_tag(text, e, le)
+        if end == 0 { return 0 }
+    }
+    if skip_blanks(text, end) == le { 7 } else { 0 }
+}
+
+/// Whether `text[from..to]` holds what ends an HTML block of kind 1 to 5: the offset past it, or
+/// `NONE`.
+@overflow(wrap)
+priv fn html_end(kind: u8, text: [u8], from: u64, to: u64) -> u64 {
+    let at: u64 = NONE
+    if kind == 1 {
+        let i = from
+        while i < to {
+            i = find2(text, i, to, '<', '/')
+            if i == NONE { return NONE }
+            i += 2
+            let e = tag_name(text, i, to)
+            if e != 0 && e < to && text[e] == '>' {
+                let n = e - i
+                let key = name_key(text, i, n)
+                if (n == 3 && key == N_PRE) || (n == 5 && key == N_STYLE) || (n == 6 && key == N_SCRIPT) || (n == 8 && key == N_TEXTAREA) {
+                    return e + 1
+                }
+            }
+        }
+        return NONE
+    }
+    if kind == 2 { at = find3(text, from, to, '-', '-', '>') }
+    if kind == 3 { at = find2(text, from, to, '?', '>') }
+    if kind == 4 {
+        at = std.bytes.find_byte(text, from, to, '>')
+        if at >= to { at = NONE }
+    }
+    if kind == 5 { at = find3(text, from, to, ']', ']', '>') }
+    at
+}

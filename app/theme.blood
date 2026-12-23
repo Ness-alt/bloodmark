@@ -1,0 +1,59 @@
+namespace app
+
+/// Face slots, all registered once at startup (main.blood) on distinct user slots (ui.FACE_USER = 16, 256 slots).
+/// Every face is a bundled OFL file from app/assets (approved AGENTS.md exception); no system font is used.
+pub fn face_brand() -> u8 { ui.FACE_USER }
+pub fn face_julia() -> u8 { ui.FACE_USER + 1u8 }
+pub fn face_inter() -> u8 { ui.FACE_USER + 2u8 }
+pub fn face_inter_semi() -> u8 { ui.FACE_USER + 3u8 }
+pub fn face_inter_bold() -> u8 { ui.FACE_USER + 4u8 }
+pub fn face_omono() -> u8 { ui.FACE_USER + 5u8 }
+pub fn face_omono_semi() -> u8 { ui.FACE_USER + 6u8 }
+pub fn face_omono_bold() -> u8 { ui.FACE_USER + 7u8 }
+
+/// A theme is data: a palette plus a type set (face ids and sizes). `make_styles(theme)` is the only consumer.
+/// Roles: body = note text and headings; mono = code, tables, frontmatter and editor line fields (per theme);
+/// ui and path = all chrome (sidebar, top bar, status, buttons, chips, captions): OpenMono at identical sizes in
+/// every theme (D7), so switching theme never moves the chrome.
+pub struct Theme {
+    id: u8, name: str, pal: Pal
+    body: u8, body_sz: f32
+    h1_f: u8, h2_f: u8, h3_f: u8, h4_f: u8
+    h1_sz: f32, h2_sz: f32, h3_sz: f32, h4_sz: f32
+    ui: u8, ui_semi: u8, ui_sz: f32, cap_sz: f32
+    mono: u8, mono_semi: u8, mono_sz: f32
+    path: u8, path_semi: u8, path_sz: f32
+    brand: u8
+}
+
+/// Bloodmark: JuliaMetal (one-weight mono fraktur) for the note and the editor grid, OpenMono chrome, today's palette.
+pub fn bloodmark() -> Theme {
+    let j = face_julia()
+    Theme {
+        id: 0u8, name: "Bloodmark", pal: pal()
+        body: j, body_sz: 14.0
+        h1_f: j, h2_f: j, h3_f: j, h4_f: j
+        h1_sz: 18.0, h2_sz: 16.0, h3_sz: 15.0, h4_sz: 14.0
+        ui: face_omono(), ui_semi: face_omono_semi(), ui_sz: 13.0, cap_sz: 12.0
+        mono: j, mono_semi: j, mono_sz: 14.0
+        path: face_omono(), path_semi: face_omono_semi(), path_sz: 14.0
+        brand: face_brand()
+    }
+}
+
+/// Cinnabar: Inter for the note (weight plus a modest size scale for headings), OpenMono for chrome (same as
+/// Bloodmark), code, tables and editor fields. The wordmark stays Astloch but reads "Cinnabar".
+pub fn cinnabar() -> Theme {
+    Theme {
+        id: 1u8, name: "Cinnabar", pal: pal_cinnabar()
+        body: face_inter(), body_sz: 15.0
+        h1_f: face_inter_bold(), h2_f: face_inter_semi(), h3_f: face_inter_semi(), h4_f: face_inter_semi()
+        h1_sz: 22.0, h2_sz: 18.0, h3_sz: 16.0, h4_sz: 15.0
+        ui: face_omono(), ui_semi: face_omono_semi(), ui_sz: 13.0, cap_sz: 12.0
+        mono: face_omono(), mono_semi: face_omono_semi(), mono_sz: 14.0
+        path: face_omono(), path_semi: face_omono_semi(), path_sz: 14.0
+        brand: face_brand()
+    }
+}
+
+pub fn theme_of(id: u8) -> Theme { if id == 1u8 { cinnabar() } else { bloodmark() } }

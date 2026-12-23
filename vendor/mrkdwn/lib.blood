@@ -1,0 +1,100 @@
+/// CommonMark 0.31.2 to HTML.
+///
+/// Three passes, each over the one before it:
+///
+/// 1. `scan` turns every 64 bytes into four bitmaps.
+/// 2. `parse_blocks` jumps along them from one line that matters to the next, and lists the blocks.
+/// 3. `render` writes each block's HTML, its inlines straight from the text.
+///
+/// Raw HTML and link destinations pass through, as the spec says. Sanitize the output of
+/// Markdown you do not trust.
+namespace mrkdwn
+
+/// Renders documents one after another in memory it keeps.
+pub struct Renderer {
+    priv text: Vec<u8>
+    priv masks: Vec<Mask>
+    priv blocks: Blocks
+    priv sink: Sink
+}
+
+pub fn Renderer.new() -> Renderer {
+    Renderer { text: [], masks: [], blocks: blocks_new(), sink: sink_new() }
+}
+
+/// A renderer that takes no shortcut: every line goes through the container parser and every
+/// paragraph through the full inline parser. It is slower and writes the same HTML, which is how
+/// the tests check the fast paths.
+pub fn Renderer.plain() -> Renderer {
+    let r = Renderer.new()
+    r.blocks.general = true
+    r.sink.mode = .Full
+    r
+}
+
+/// The longest document. Offsets are 32 bits wide, and what they reach can be 15 times as long.
+pub const MAX_LEN: u64 = 0x1000_0000
+
+/// Renders `src` and lends the HTML until the next call. Traps past `MAX_LEN` bytes (256 MiB).
+/// Bytes that are not UTF-8 pass through.
+@overflow(wrap)
+pub fn Renderer.html(mut r: Renderer, src: [u8]) -> [u8] from { r } {
+    let n = src.len()
+    if load(mut r, src) {
+        let clean = normalize(src)
+        n = clean.len()
+        let _ = load(mut r, clean)
+    }
+    // Every document ends in a newline; the padding supplies a missing one.
+    let end = if n > 0 && r.text[n - 1] != '\n' { n + 1 } else { n }
+    r.blocks.list.clear()
+    r.blocks.spans.clear()
+    r.blocks.conts.clear()
+    r.blocks.quotes = 0
+    r.blocks.leaf = .Idle
+    r.blocks.first = 0
+    refs_clear(mut r.blocks.refs)
+    parse_blocks(r.text, r.masks, end, mut r.blocks)
+    let size = render(r.text, r.masks, r.blocks.list, r.blocks.spans, mut r.blocks.refs, mut r.sink)
+    r.sink.out.view_of()[1..size]
+}
+
+/// Renders one document.
+pub fn to_html(src: [u8]) -> Vec<u8> {
+    let r = Renderer.new()
+    let v: std.bytes.Bytes = std.bytes.Bytes.new()
+    v.push_bytes(r.html(src))
+    v.into_vec()
+}
+
+/// Makes room for the document and scans it into `text` and `masks`.
+@overflow(wrap)
+priv fn load(mut r: Renderer, src: [u8]) -> bool {
+    assert src.len() <= MAX_LEN
+    let need = src.len() + 2 * PAD
+    if r.text.len() < need { r.text.resize_u8(need + need / 2, 0) }
+    if r.masks.len() < (need >> 6) + 2 { r.masks = std.Vec.filled((need >> 6) * 2 + 2, NO_MASK) }
+    scan(src, mut r.text, mut r.masks)
+}
+
+/// Replaces NUL with U+FFFD, and CR and CRLF with LF.
+@overflow(wrap)
+priv fn normalize(src: [u8]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    let at: u64 = 0
+    while at < src.len() {
+        let c = src[at]
+        at += 1
+        if c == 0 {
+            v.push(0xef)
+            v.push(0xbf)
+            v.push(0xbd)
+        } else if c == '\r' {
+            if at < src.len() && src[at] == '\n' { at += 1 }
+            v.push('\n')
+        } else {
+            v.push(c)
+        }
+    }
+    v
+}

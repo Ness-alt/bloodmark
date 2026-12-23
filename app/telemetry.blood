@@ -1,0 +1,61 @@
+namespace app
+
+/// UI telemetry only (shown in the status bar, never sent anywhere).
+pub fn ring_len() -> u64 { 30u64 }
+pub fn idle_ns() -> u64 { 1000000000u64 }
+
+/// 1234567 ns -> "1.2".
+pub fn fmt_ms(ns: u64) -> str {
+    let tenths: u64 = (ns + 50000u64) / 100000u64
+    "${tenths / 10u64}.${tenths % 10u64}"
+}
+
+/// Record a draw timestamp, keeping only the last `ring_len()` frames.
+pub fn State.mark_frame(mut s: State, t: u64) {
+    let keep: Vec<u64> = []
+    let from: u64 = if s.frames.len() >= ring_len() { s.frames.len() + 1u64 - ring_len() } else { 0u64 }
+    for i in from..s.frames.len() { keep.push(s.frames[i]) }
+    keep.push(t)
+    s.frames = keep
+    s.now_ns = t
+}
+
+/// Frames/second over the span of the frames that are no older than 1 s before the latest one.
+/// `None` (shown as "idle") when fewer than two recent frames exist, i.e. the app was idle.
+pub fn State.fps(s: State) -> Option<u64> {
+    let n: u64 = s.frames.len()
+    if n < 2u64 { return .None }
+    let last: u64 = s.frames[n - 1u64]
+    let first: u64 = last
+    let cnt: u64 = 1u64
+    let i: u64 = n - 1u64
+    while i > 0u64 {
+        i = i - 1u64
+        if last - s.frames[i] > idle_ns() { break }
+        first = s.frames[i]
+        cnt = cnt + 1u64
+    }
+    if cnt < 2u64 || last == first { return .None }
+    .Some((cnt - 1u64) * 1000000000u64 / (last - first))
+}
+
+pub fn State.frame_text(s: State) -> str {
+    let f: Option<u64> = s.fps()
+    if f is .Some(n) { "frame: ${fmt_ms(s.fdur_ns)} ms \u{b7} ${n} fps" } else { "frame: ${fmt_ms(s.fdur_ns)} ms \u{b7} idle" }
+}
+
+pub fn State.load_text(s: State) -> str {
+    if s.has_load { "load: ${fmt_ms(s.load_ns)} ms" } else { "load: - ms" }
+}
+
+pub fn State.blocks_text(s: State) -> str {
+    "${if s.has_note { s.note.block_count() } else { 0u64 }} blocks"
+}
+
+/// "1,234 words \u{b7} 7 min read" for the open note (counted at each re-render, not per frame).
+pub fn State.words_text(s: State) -> str {
+    if !s.has_note { return "" }
+    "${humanize.plural(s.words, "word")} \u{b7} ${humanize.comma_u64(core.read_minutes(s.words))} min read"
+}
+
+pub fn hints_text() -> str { "\u{2318}K filter \u{b7} \u{2318}\u{21E7}F search \u{b7} \u{2318}N new \u{b7} \u{2318}S save" }

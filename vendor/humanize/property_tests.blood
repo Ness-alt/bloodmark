@@ -1,0 +1,107 @@
+/// Properties that hold for every input, checked with generated values.
+namespace humanize.tests
+
+/// A number of random size, so small and huge values are equally likely.
+priv fn any_u64(mut random: std.Tape) -> u64 { random.draw<u64>() >> random.pick(64) }
+
+priv fn any_i64(mut random: std.Tape) -> i64 {
+    let n = (any_u64(mut random) >> 1).to_i64()
+    if random.pick(2) == 0 { n } else { -n - 1 }
+}
+
+test "removing the commas gives the number back" (seed: u64, mut random: std.Tape) {
+    let n = any_i64(mut random)
+    assert std.num.parse_i64(humanize.comma(n).replace(",", ""))? == n
+}
+
+test "a decimal size at full precision reads back exactly" (seed: u64, mut random: std.Tape) {
+    let n = any_u64(mut random)
+    let text = humanize.bytes_with(n, humanize.ByteOptions { decimals: 18 })
+    assert humanize.parse_bytes(text)? == n
+}
+
+test "a rounded size is within half of its last digit" (seed: u64, mut random: std.Tape) {
+    let n = any_u64(mut random) >> 4
+    let binary = random.pick(2) == 0
+    let base: u64 = if binary { 1_024 } else { 1_000 }
+    let text = humanize.bytes_with(n, humanize.ByteOptions { units: if binary { .Binary } else { .Decimal } })
+    let back = humanize.parse_bytes(text)?
+    let unit: u64 = 1
+    while back / unit >= base { unit *= base }
+    let error = if back > n { back - n } else { n - back }
+    // One more byte because reading a decimal back drops part of a byte.
+    assert error <= unit / 20 + 1
+}
+
+test "sizes never show a whole unit of the next size up" (seed: u64, mut random: std.Tape) {
+    let n = any_u64(mut random)
+    let decimals = random.pick(4).to_u8()
+    let text = humanize.bytes_with(n, humanize.ByteOptions { decimals })
+    assert !text.starts_with("1,000")
+    let binary = humanize.bytes_with(n, humanize.ByteOptions { decimals, units: .Binary })
+    assert !binary.starts_with("1,024")
+}
+
+test "a full duration reads back exactly in both styles" (seed: u64, mut random: std.Tape) {
+    let d = std.time.Duration { ns: any_i64(mut random) }
+    let long = humanize.duration_with(d, humanize.DurationOptions { max_units: 7 })
+    assert humanize.parse_duration(long)? == d
+    let short = humanize.duration_with(d, humanize.DurationOptions { max_units: 7, style: .Short })
+    assert humanize.parse_duration(short)? == d
+}
+
+test "a shortened duration is never longer than the real one" (seed: u64, mut random: std.Tape) {
+    let ns = (any_u64(mut random) >> 1).to_i64()
+    let units = (random.pick(7) + 1).to_u8()
+    let text = humanize.duration_with(std.time.Duration { ns }, humanize.DurationOptions { max_units: units })
+    assert humanize.parse_duration(text)?.ns <= ns
+}
+
+test "swapping the two times turns ago into in" (seed: u64, mut random: std.Tape) {
+    let a = any_i64(mut random)
+    let b = any_i64(mut random)
+    let then = std.time.Timestamp { ns: std.num.min(a, b) }
+    let now = std.time.Timestamp { ns: std.num.max(a, b) }
+    let past = humanize.relative(then, now)
+    let future = humanize.relative(now, then)
+    if past == "just now" {
+        assert future == "just now"
+    } else {
+        assert past.ends_with(" ago")
+        assert future == "in ${past[0..past.len() - 4]}"
+    }
+}
+
+test "a compact number at full precision reads back exactly" (seed: u64, mut random: std.Tape) {
+    let n = any_i64(mut random)
+    let style: humanize.Style = if random.pick(2) == 0 { .Long } else { .Short }
+    let text = humanize.compact_with(n, humanize.CompactOptions { style, decimals: 18 })
+    assert humanize.parse_compact(text)? == n
+}
+
+test "any float can be written" (seed: u64, mut random: std.Tape) {
+    let x = std.f64.from_bits(random.draw<u64>())
+    assert !humanize.metric(x, "V").is_empty()
+    assert !humanize.comma_f64(x, 2).is_empty()
+}
+
+/// Text made of the pieces the parsers care about, so generated input gets past the first byte.
+priv fn any_text(mut random: std.Tape) -> str {
+    let pieces: [str; 24] = [
+        "0", "1", "9", "42", "000", "18446744073709551615", ".", ",", "-", "+", " ", "\n",
+        "K", "ib", "B", "E", "h", "m", "s", "ns", "days", "µs", "µ", "é",
+    ]
+    let out = ""
+    for _ in 0..random.pick(9) { out.push(pieces[random.pick(24)]) }
+    out
+}
+
+test "parsers answer any text without trapping" (seed: u64, mut random: std.Tape) {
+    let text = any_text(mut random)
+    let size_at = try { let _ = humanize.parse_bytes(text)?; 0u64 } catch { Malformed { at } => at, std.Overflow {} => 0 }
+    assert size_at <= text.len()
+    let time_at = try { let _ = humanize.parse_duration(text)?; 0u64 } catch { Malformed { at } => at, std.Overflow {} => 0 }
+    assert time_at <= text.len()
+    let count_at = try { let _ = humanize.parse_compact(text)?; 0u64 } catch { Malformed { at } => at, std.Overflow {} => 0 }
+    assert count_at <= text.len()
+}

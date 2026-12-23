@@ -1,0 +1,17 @@
+namespace core
+
+test "search: accent- and case-insensitive via nfd" {
+    let files: Vec<(str, str)> = []
+    files.push(("a.md", "Un caf\u{e9} noir\nsecond line"))
+    files.push(("b.md", "plain cafe here"))
+    let ix: Index = build_index(files)
+    let r: Vec<Hit> = search(ix.clone(), "CAFE", 10u64)
+    assert r.len() == 2u64
+    assert r[0u64].path == "a.md" && r[0u64].offset == 3u64 && r[0u64].line == 1u64
+    assert r[1u64].path == "b.md" && r[1u64].offset == 6u64
+    let r2: Vec<Hit> = search(ix.clone(), "caf\u{e9}", 10u64)
+    assert r2.len() == 2u64
+    assert search(ix.clone(), "caf\u{e9}", 1u64).len() == 1u64
+    let r3: Vec<Hit> = search(ix.clone(), "line", 10u64)
+    assert r3.len() == 1u64 && r3[0u64].line == 2u64
+}

@@ -1,0 +1,91 @@
+/// Byte sizes: `1.5 KB`, `1.5 KiB`, and reading them back.
+namespace humanize
+
+/// Which family of units a size is written in.
+@derive(Copy, Eq, Show)
+pub enum ByteUnits {
+    /// Powers of 1,000: KB, MB, GB, TB, PB, EB. Disks, networks and macOS count this way.
+    Decimal,
+    /// Powers of 1,024: KiB, MiB, GiB, TiB, PiB, EiB. Memory is counted this way.
+    Binary,
+}
+
+/// Choices for [[bytes_with]].
+@derive(Copy, Eq, Show)
+pub struct ByteOptions {
+    pub units: ByteUnits = .Decimal
+    /// The most decimals to show, up to [[MAX_DECIMALS]].
+    pub decimals: u8 = 1
+    /// Pads scaled sizes to `decimals` places, as in `1.0 MB`. Whole bytes stay unpadded.
+    pub keep_zeros: bool = false
+    /// Puts a space before the unit.
+    pub space: bool = true
+}
+
+/// The first letters of the units above bytes, from smallest to largest.
+priv const BYTE_PREFIXES: [str; 6] = ["K", "M", "G", "T", "P", "E"]
+
+/// `n` bytes in decimal units, to one decimal: `1536` is `1.5 KB`.
+pub fn bytes(n: u64) -> str { bytes_with(n, ByteOptions {}) }
+
+/// `n` bytes in binary units, to one decimal: `1536` is `1.5 KiB`.
+pub fn bytes_binary(n: u64) -> str { bytes_with(n, ByteOptions { units: .Binary }) }
+
+/// `n` bytes with a choice of units, decimals and spacing. Rounds half up.
+/// For an exact round trip through [[parse_bytes]], use decimal units and 18 places.
+/// Binary units can lose precision even at 18 places. Rounding can also produce an
+/// out-of-range display value such as `16 EiB`.
+pub fn bytes_with(n: u64, options: ByteOptions) -> str requires options.decimals <= MAX_DECIMALS {
+    let scaled = scale(n, unit_base(options.units), BYTE_PREFIXES.len(), options.decimals)
+    let out = ""
+    push_scaled(mut out, scaled, options.decimals, options.keep_zeros)
+    if options.space { out.push(" ") }
+    if scaled.unit > 0 {
+        out.push(BYTE_PREFIXES[scaled.unit - 1])
+        if options.units is .Binary { out.push("i") }
+    }
+    out.push("B")
+    out
+}
+
+/// Reads a size such as `42`, `1.5 GB`, `1,024 KiB` or `10m`, in any case and with or without the
+/// final `B`. `KB` is 1,000 bytes and `KiB` is 1,024. Part of a byte is rounded down.
+///
+/// Fails `Malformed` at the first byte that doesn't fit, and `std.Overflow` when the size is over
+/// `std.u64.MAX`.
+pub fn parse_bytes(s: str) -> u64 fails { Malformed, std.Overflow } {
+    let input: [u8] = s
+    let quantity = scan_quantity(input, skip_spaces(input, 0))?
+    let start = skip_spaces(input, quantity.end)
+    let end = skip_letters(input, start)
+    let size = byte_unit(input[start..end]) ?? fail Malformed { at: start }
+    let rest = skip_spaces(input, end)
+    if rest < input.len() { fail Malformed { at: rest } }
+    times(quantity, input, size)?
+}
+
+priv fn unit_base(units: ByteUnits) -> u64 {
+    match units {
+        .Decimal => 1_000,
+        .Binary => 1_024,
+    }
+}
+
+/// The bytes in one of the unit `name`, such as `kb`, `K` or `KiB`.
+priv fn byte_unit(name: [u8]) -> Option<u64> {
+    let len = name.len()
+    if len == 0 { return .Some(1) }
+    let first = std.text.ascii_upper(name[0])
+    if len == 1 && first == 'B' { return .Some(1) }
+    let binary = len > 1 && std.text.ascii_lower(name[1]) == 'i'
+    let stem: u64 = if binary { 2 } else { 1 }
+    let ends = len == stem || (len == stem + 1 && std.text.ascii_upper(name[stem]) == 'B')
+    if !ends { return .None }
+    let base = unit_base(if binary { .Binary } else { .Decimal })
+    let size: u64 = 1
+    for i in 0..BYTE_PREFIXES.len() {
+        size *= base
+        if BYTE_PREFIXES[i].byte(0) == first { return .Some(size) }
+    }
+    .None
+}

@@ -1,0 +1,51 @@
+namespace core
+
+// Differential oracle: Blood's built-in `md` (CommonMark flavor) vs the independent, spec-complete
+// vendor/mrkdwn renderer (MIT, Mvrxel/bloody-mrkdwn, 652/652 CommonMark 0.31.2 examples).
+// Disagreement on plain CommonMark input means one of the two has a bug; Bloodmark's block spans
+// are derived from `md`, so this is a cheap cross-check of its parser.
+
+priv fn md_html(src: str) -> str {
+    md.to_html_with(src, md.Options { flavor: .CommonMark, unsafe_html: true, heading_ids: false })
+}
+
+priv fn mk_html(src: str) -> str {
+    let out: Vec<u8> = mrkdwn.to_html(std.bytes.of_str(src))
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn agree(src: str) -> bool { md_html(src.clone()) == mk_html(src.clone()) }
+
+test "OR1 headings, paragraphs, emphasis, code" {
+    assert agree("# Title\n\nSome *emphasis* and **strong** and `code`.\n")
+    assert agree("## Two\n\n### Three ###\n\nsetext\n======\n")
+    assert agree("```rs\nfn main() {}\n```\n\n    indented\n")
+}
+
+test "OR2 lists, quotes, rules, links" {
+    assert agree("- a\n- b\n  - c\n\n1. x\n2. y\n")
+    assert agree("> quote\n> more\n\n---\n\n[l](https://e.com \"t\") ![i](p.png)\n")
+}
+
+test "OR3 entities and unicode from the vault smoke notes" {
+    assert agree("&amp; &#x27; &copy; caf\u{e9} \u{1f525}\n")
+}
+
+test "OR4 wikilinks are plain text in both renderers" {
+    assert agree("See [[Hematite|iron ore]] and [[Obsidian#Glass]].\n")
+}
+
+test "OR5 raw HTML, nesting, references, CRLF, breaks, autolinks, emphasis, tildes" {
+    assert agree("<div>\nhi *x*\n</div>\n\npara <b>b</b>\n")
+    assert agree("1. a\n   - b\n     > q\n   - c\n2. d\n")
+    assert agree("- a\n\n- b\n")
+    assert agree("-\ta\n\n\tcode\n")
+    assert agree("[foo]: /url \"t\"\n\n[foo] [bar][foo]\n")
+    assert agree("a\r\nb\r\n\r\n# h\r\n")
+    assert agree("a  \nb\\\nc\n")
+    assert agree("<https://x.y> <a@b.c>\n")
+    assert agree("*a **b** c* _d_ __e__ a_b_c\n")
+    assert agree("~~~ js x\ncode\n~~~\n")
+    assert agree("")
+    assert agree("[[a]] #tag ^id\n")
+}

@@ -1,0 +1,95 @@
+namespace core
+
+/// A parsed `[[target]]`, `[[target|alias]]` or `[[target#heading]]` (also `[[target#heading|alias]]`).
+/// All offsets are absolute byte offsets into the scanned string. `start..end` covers the whole
+/// link including brackets. Absent parts have `has_*` false and zero-length ranges.
+@derive(Copy, Eq)
+pub struct WikiLink {
+    start: u64
+    end: u64
+    target_start: u64
+    target_end: u64
+    has_heading: bool
+    heading_start: u64
+    heading_end: u64
+    has_alias: bool
+    alias_start: u64
+    alias_end: u64
+}
+
+priv fn index_of(s: str, from: u64, to: u64, b: u8) -> u64 {
+    let i: u64 = from
+    while i < to {
+        if s.byte(i) == b { return i }
+        i = i + 1u64
+    }
+    to
+}
+
+/// True when the byte at `at` is preceded by an odd run of backslashes (so it is escaped: `\[[x]]`).
+priv fn escaped_at(s: str, at: u64) -> bool {
+    let n: u64 = 0u64
+    let k: u64 = at
+    while k > 0u64 && s.byte(k - 1u64) == '\\' {
+        n = n + 1u64
+        k = k - 1u64
+    }
+    n % 2u64 == 1u64
+}
+
+/// Find all wikilinks in `src`, in order, non-overlapping. A link cannot span a line break or
+/// contain `[`/`]` inside, and must have a non-empty target or heading. A `[[` preceded by an odd run of
+/// backslashes is escaped and not a link (parity with blood-wikilink). Does not skip code
+/// spans; callers pass prose block text. `![[embed]]` is reported at the `[[`.
+pub fn find_wikilinks(src: str) -> Vec<WikiLink> {
+    let out: Vec<WikiLink> = []
+    let n: u64 = src.len()
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        if src.byte(i) != '[' || src.byte(i + 1u64) != '[' {
+            i = i + 1u64
+            continue
+        }
+        if escaped_at(src, i) {
+            i = i + 1u64
+            continue
+        }
+        let j: u64 = i + 2u64
+        let close: u64 = n
+        while j < n {
+            let b: u8 = src.byte(j)
+            if b == ']' {
+                if j + 1u64 < n && src.byte(j + 1u64) == ']' { close = j }
+                break
+            }
+            if b == '[' || b == '\n' || b == '\r' { break }
+            j = j + 1u64
+        }
+        if close == n {
+            i = i + 1u64
+            continue
+        }
+        let inner_start: u64 = i + 2u64
+        let bar: u64 = index_of(src, inner_start, close, '|')
+        let left_end: u64 = bar
+        let hash: u64 = index_of(src, inner_start, left_end, '#')
+        let target_end: u64 = hash
+        let has_heading: bool = hash + 1u64 < left_end
+        let has_alias: bool = bar + 1u64 < close
+        let ok: bool = target_end > inner_start || has_heading
+        if ok {
+            out.push(WikiLink {
+                start: i, end: close + 2u64,
+                target_start: inner_start, target_end,
+                has_heading, heading_start: if has_heading { hash + 1u64 } else { hash },
+                heading_end: if has_heading { left_end } else { hash },
+                has_alias, alias_start: if has_alias { bar + 1u64 } else { close },
+                alias_end: close,
+            })
+            i = close + 2u64
+        } else {
+            i = i + 1u64
+        }
+    }
+    out
+}

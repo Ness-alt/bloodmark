@@ -1,0 +1,75 @@
+/// When something happened: `3 minutes ago`, `in 2 weeks`, `yesterday`, `Jun 5`.
+namespace humanize
+
+/// Choices for [[relative_with]].
+@derive(Copy, Eq, Show)
+pub struct RelativeOptions {
+    /// `3 minutes ago` or `3m ago`.
+    pub style: Style = .Long
+}
+
+/// Anything closer than this is `just now`, which also hides small differences between clocks.
+priv const JUST_NOW_NS: u64 = 10 * SECOND_NS
+
+/// How `then` reads to someone at `now`: `3 minutes ago`, `in 2 weeks`, or `just now` for a gap
+/// under ten seconds. For the current time, pass `std.sys.Clock.wall()`.
+///
+/// Only whole units count, so 119 seconds is `1 minute ago`. Count 30 days per month, capped at
+/// 11 months until the first 365-day year.
+pub fn relative(then: std.time.Timestamp, now: std.time.Timestamp) -> str {
+    relative_with(then, now, RelativeOptions {})
+}
+
+/// [[relative]] with a choice of style.
+pub fn relative_with(then: std.time.Timestamp, now: std.time.Timestamp, options: RelativeOptions) -> str {
+    let past = then <= now
+    // A gap across the epoch can exceed the signed range of std.time.between.
+    let earlier = if past { then.ns } else { now.ns }
+    let later = if past { now.ns } else { then.ns }
+    let distance = if earlier < 0 && later >= 0 {
+        magnitude(earlier) + later.to_u64()
+    } else {
+        (later - earlier).to_u64()
+    }
+    if distance < JUST_NOW_NS { return "just now" }
+    let out = if past { "" } else { "in " }
+    push_distance(mut out, distance, options.style)
+    if past { out.push(" ago") }
+    out
+}
+
+/// How `date` reads on the day `today`: `yesterday`, `today`, `tomorrow`, `Jun 5` in the same year,
+/// or `Jun 5, 2007` in another.
+///
+/// For a `std.time.Timestamp`, `std.time.local(t)?.date` gives the date where the program runs.
+pub fn day(date: std.time.Date, today: std.time.Date) -> str {
+    let distance = std.time.days_from_civil(date) - std.time.days_from_civil(today)
+    if distance == 0 { return "today" }
+    if distance == -1 { return "yesterday" }
+    if distance == 1 { return "tomorrow" }
+    let out = std.time.month_short(date.month)
+    out.push(" ")
+    std.text.push_u64(mut out, date.day.to_u64())
+    if date.year != today.year {
+        out.push(", ")
+        std.text.push_i64(mut out, date.year.to_i64())
+    }
+    out
+}
+
+priv fn push_distance(mut out: str, distance: u64, style: Style) {
+    let days = distance / DAY_NS
+    if days < 7 {
+        // The first unit that fits at least once; the ten-second floor guarantees seconds do.
+        let i = unit_index(.Day)
+        while distance < UNIT_NS[i] { i += 1 }
+        push_unit(mut out, distance / UNIT_NS[i], UNIT_NAMES[i], UNIT_LETTERS[i], style)
+    } else if days < 30 {
+        push_unit(mut out, days / 7, "week", "w", style)
+    } else if days < 365 {
+        // Days 360 to 364 would be a twelfth month, just before the first year.
+        push_unit(mut out, std.num.min(days / 30, 11), "month", "mo", style)
+    } else {
+        push_unit(mut out, days / 365, "year", "y", style)
+    }
+}

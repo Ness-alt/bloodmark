@@ -1,0 +1,62 @@
+namespace app
+
+/// One sRGB colour as authored bytes. The only way to turn it into a `ui.Color` is `Rgb.c` (ui.Color.srgb), because
+/// ui.Color floats are LINEAR (gpu/abi.blood:5). Never build a `ui.Color` from raw byte/255 floats.
+pub struct Rgb { r: u8, g: u8, b: u8 }
+
+pub fn Rgb.c(k: Rgb) -> ui.Color { ui.Color.srgb(k.r, k.g, k.b, 1.0) }
+
+/// Every colour in the app, as sRGB bytes, named by role. See DESIGN.md.
+pub struct Pal {
+    side: Rgb, canvas: Rgb, surf: Rgb, raised: Rgb, sel: Rgb, hover: Rgb, hair: Rgb, edge: Rgb, sline: Rgb
+    body: Rgb, muted: Rgb, faint: Rgb, h1: Rgb, h2: Rgb, h4: Rgb, crimson: Rgb, warn: Rgb, missing_edge: Rgb
+}
+
+pub fn pal() -> Pal {
+    Pal {
+        side: Rgb { r: 13u8, g: 13u8, b: 15u8 }
+        canvas: Rgb { r: 18u8, g: 18u8, b: 20u8 }
+        surf: Rgb { r: 22u8, g: 22u8, b: 25u8 }
+        raised: Rgb { r: 30u8, g: 30u8, b: 34u8 }
+        sel: Rgb { r: 30u8, g: 30u8, b: 35u8 }
+        hover: Rgb { r: 24u8, g: 24u8, b: 28u8 }
+        hair: Rgb { r: 34u8, g: 34u8, b: 39u8 }
+        edge: Rgb { r: 44u8, g: 44u8, b: 50u8 }
+        sline: Rgb { r: 32u8, g: 32u8, b: 36u8 }
+        body: Rgb { r: 228u8, g: 228u8, b: 231u8 }
+        muted: Rgb { r: 139u8, g: 139u8, b: 148u8 }
+        faint: Rgb { r: 90u8, g: 90u8, b: 98u8 }
+        h1: Rgb { r: 232u8, g: 115u8, b: 90u8 }
+        h2: Rgb { r: 217u8, g: 164u8, b: 106u8 }
+        h4: Rgb { r: 196u8, g: 149u8, b: 95u8 }
+        crimson: Rgb { r: 214u8, g: 51u8, b: 90u8 }
+        warn: Rgb { r: 240u8, g: 113u8, b: 120u8 }
+        missing_edge: Rgb { r: 74u8, g: 34u8, b: 40u8 }
+    }
+}
+
+/// Cinnabar: a calm neutral "office" variant, slightly lighter than Bloodmark. Headings take the body colour
+/// (h1/h2/h4 = body); the cinnabar accent (`crimson` role) marks active states only; warn (missing links, errors) is amber.
+pub fn pal_cinnabar() -> Pal {
+    let ink = Rgb { r: 230u8, g: 230u8, b: 234u8 }
+    Pal {
+        side: Rgb { r: 17u8, g: 17u8, b: 21u8 }
+        canvas: Rgb { r: 22u8, g: 22u8, b: 26u8 }
+        surf: Rgb { r: 28u8, g: 28u8, b: 33u8 }
+        raised: Rgb { r: 36u8, g: 36u8, b: 42u8 }
+        sel: Rgb { r: 36u8, g: 36u8, b: 43u8 }
+        hover: Rgb { r: 30u8, g: 30u8, b: 36u8 }
+        hair: Rgb { r: 40u8, g: 40u8, b: 47u8 }
+        edge: Rgb { r: 54u8, g: 54u8, b: 62u8 }
+        sline: Rgb { r: 38u8, g: 38u8, b: 44u8 }
+        body: ink.clone()
+        muted: Rgb { r: 142u8, g: 142u8, b: 152u8 }
+        faint: Rgb { r: 98u8, g: 98u8, b: 108u8 }
+        h1: ink.clone()
+        h2: ink.clone()
+        h4: ink
+        crimson: Rgb { r: 227u8, g: 66u8, b: 52u8 }
+        warn: Rgb { r: 232u8, g: 176u8, b: 74u8 }
+        missing_edge: Rgb { r: 84u8, g: 62u8, b: 26u8 }
+    }
+}

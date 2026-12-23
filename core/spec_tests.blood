@@ -1,0 +1,68 @@
+namespace core
+
+/// Abstract state: (active_block, block_count, dirty, undo_depth) plus bookkeeping for SaveFail.
+@derive(Eq, Hash, Copy)
+pub struct NoteState { has_active: bool, active: u64, count: u64, dirty: bool, undo: u64, prev_dirty: bool, last_fail: bool }
+
+@derive(Eq, Hash, Copy)
+pub enum NoteAct { Activate0, Next, Prev, Deactivate, Edit, Split, Merge, UndoSame, UndoShrink, UndoGrow, DeactivateGrow, DeactivateShrink, SaveOk, SaveFail }
+
+@derive(Copy)
+pub struct NoteModel { cap: u64, bug: bool }
+
+priv fn clamp_active(s: NoteState) -> NoteState {
+    let a: u64 = if s.active >= s.count { s.count - 1u64 } else { s.active }
+    NoteState { active: a, ..s }
+}
+
+impl verify.Model<NoteState, NoteAct> for NoteModel {
+    fn init(_m: Self, mut out: Vec<NoteState>) {
+        out.push(NoteState { has_active: false, active: 0u64, count: 1u64, dirty: false, undo: 0u64, prev_dirty: false, last_fail: false })
+        out.push(NoteState { has_active: false, active: 0u64, count: 2u64, dirty: false, undo: 0u64, prev_dirty: false, last_fail: false })
+    }
+    fn actions(_m: Self, _s: NoteState, mut out: Vec<NoteAct>) {
+        out.push(NoteAct.Activate0); out.push(NoteAct.Next); out.push(NoteAct.Prev); out.push(NoteAct.Deactivate)
+        out.push(NoteAct.Edit); out.push(NoteAct.Split); out.push(NoteAct.Merge)
+        out.push(NoteAct.UndoSame); out.push(NoteAct.UndoShrink); out.push(NoteAct.UndoGrow)
+        out.push(NoteAct.DeactivateGrow); out.push(NoteAct.DeactivateShrink); out.push(NoteAct.SaveOk); out.push(NoteAct.SaveFail)
+    }
+    fn step(m: Self, s: NoteState, a: NoteAct) -> Option<NoteState> {
+        let base: NoteState = NoteState { prev_dirty: s.dirty, last_fail: false, ..s }
+        match a {
+            NoteAct.Activate0 => .Some(NoteState { has_active: true, active: 0u64, ..base }),
+            NoteAct.Next => if s.has_active && s.active + 1u64 < s.count { .Some(NoteState { active: s.active + 1u64, ..base }) } else { .None },
+            NoteAct.Prev => if s.has_active && s.active > 0u64 { .Some(NoteState { active: s.active - 1u64, ..base }) } else { .None },
+            NoteAct.Deactivate => if s.has_active { .Some(NoteState { has_active: false, ..base }) } else { .None },
+            NoteAct.DeactivateGrow => if s.has_active && s.count < m.cap + 1u64 { .Some(clamp_active(NoteState { has_active: false, count: s.count + 1u64, ..base })) } else { .None },
+            NoteAct.DeactivateShrink => if s.has_active && s.count > 1u64 { .Some(clamp_active(NoteState { has_active: false, count: s.count - 1u64, ..base })) } else { .None },
+            NoteAct.Edit => if s.has_active && s.undo < m.cap { .Some(NoteState { dirty: true, undo: s.undo + 1u64, ..base }) } else { .None },
+            NoteAct.Split => if s.has_active && s.undo < m.cap && s.count < m.cap + 1u64 { .Some(NoteState { count: s.count + 1u64, dirty: true, undo: s.undo + 1u64, ..base }) } else { .None },
+            NoteAct.Merge => if s.has_active && s.active > 0u64 && s.undo < m.cap { .Some(NoteState { active: s.active - 1u64, count: s.count - 1u64, dirty: true, undo: s.undo + 1u64, ..base }) } else { .None },
+            NoteAct.UndoSame => if s.undo > 0u64 { .Some(NoteState { dirty: true, undo: s.undo - 1u64, ..base }) } else { .None },
+            NoteAct.UndoShrink => if s.undo > 0u64 && s.count > 1u64 { .Some(clamp_active(NoteState { count: s.count - 1u64, dirty: true, undo: s.undo - 1u64, ..base })) } else { .None },
+            NoteAct.UndoGrow => if s.undo > 0u64 && s.count < m.cap + 1u64 { .Some(NoteState { count: s.count + 1u64, dirty: true, undo: s.undo - 1u64, ..base }) } else { .None },
+            NoteAct.SaveOk => .Some(NoteState { dirty: false, ..base }),
+            NoteAct.SaveFail => .Some(NoteState { prev_dirty: s.dirty, last_fail: true, dirty: if m.bug { false } else { s.dirty }, ..s }),
+        }
+    }
+    fn check(_m: Self, s: NoteState, mut broken: Vec<verify.FailureId>) {
+        if s.count == 0u64 || (s.has_active && s.active >= s.count) {
+            broken.push(verify.FailureId.invariant("active_in_bounds", verify.FailureKind.Custom("active out of range")))
+        }
+        if s.last_fail && s.prev_dirty && !s.dirty {
+            broken.push(verify.FailureId.invariant("savefail_keeps_dirty", verify.FailureKind.Custom("dirty cleared on SaveFail")))
+        }
+        if s.last_fail && s.dirty != s.prev_dirty {
+            broken.push(verify.FailureId.invariant("savefail_no_change", verify.FailureKind.Custom("SaveFail changed dirty")))
+        }
+    }
+}
+
+test "10 verify.spec: active_block in bounds; dirty never clears on SaveFail; mutant is caught" {
+    let sp = verify.spec<NoteModel, NoteState, NoteAct>(NoteModel { cap: 2u64, bug: false })
+    let verdict = sp.try_explore(.{ name: "note" }).verdict
+    assert verdict is verify.Proof.Proved { .. }
+    let mutant = verify.spec<NoteModel, NoteState, NoteAct>(NoteModel { cap: 2u64, bug: true })
+    let caught = mutant.try_explore(.{ name: "note_bug" }).verdict
+    assert caught is verify.Proof.Violated { .. }
+}

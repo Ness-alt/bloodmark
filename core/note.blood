@@ -1,0 +1,444 @@
+namespace core
+
+/// Closed set of top-level block kinds. `Other` covers raw HTML, tables, and blank/whitespace-only input.
+@derive(Copy, Eq)
+pub enum BlockKind { Heading, Paragraph, List, Quote, Code, Rule, Other, Frontmatter }
+
+/// Half-open byte range `[start, end)` of the master buffer. Spans tile the buffer exactly.
+/// `body_end` ends the block's content: trailing line breaks, blank lines and whitespace-only lines
+/// (and trailing spaces/tabs on the last content line) are excluded, so `start <= body_end <= end`.
+/// `[body_end, end)` is the "separator". `level` is the heading level (1-6) for `Heading`, else 0.
+@derive(Copy, Eq)
+pub struct BlockSpan { start: u64, end: u64, body_end: u64, kind: BlockKind, level: u8 }
+
+/// One undoable splice: replace `removed` at `pos` with `inserted` (undo does the reverse).
+pub struct Edit { pos: u64, removed: str, inserted: str }
+
+/// A note: ONE raw UTF-8 buffer plus ordered spans, an optional active block, a dirty flag,
+/// and document-level undo/redo stacks (undo capped at `UNDO_CAP` entries, oldest dropped).
+pub struct Note {
+    text: str
+    spans: Vec<BlockSpan>
+    active: Option<u64>
+    dirty: bool
+    undo: Vec<Edit>
+    redo: Vec<Edit>
+}
+
+priv fn undo_cap() -> u64 { 1000u64 }
+
+priv fn snap_line_start(src: str, at: u64) -> u64 {
+    let i: u64 = if at > src.len() { src.len() } else { at }
+    while i > 0u64 {
+        let b: u8 = src.byte(i - 1u64)
+        if b == '\n' || b == '\r' { break }
+        i = i - 1u64
+    }
+    i
+}
+
+priv fn sub_depth(depth: u64, count: u64) -> u64 {
+    if count > depth { 0u64 } else { depth - count }
+}
+
+/// End of the content of `src[start..end]`: strips trailing \n, \r, space and tab (ASCII only, so
+/// the result is always a char boundary).
+priv fn body_end_of(src: str, start: u64, end: u64) -> u64 {
+    let pos: u64 = end
+    while pos > start {
+        let b: u8 = src.byte(pos - 1u64)
+        if b != '\n' && b != '\r' && b != ' ' && b != '\t' { break }
+        pos = pos - 1u64
+    }
+    pos
+}
+
+/// Content end and next-line start of the line beginning at `at` (a `\r` before `\n` is not content).
+priv fn line_at(src: str, at: u64) -> (u64, u64) {
+    let i: u64 = at
+    while i < src.len() && src.byte(i) != '\n' { i = i + 1u64 }
+    if i >= src.len() { return (src.len(), src.len()) }
+    let ce: u64 = if i > at && src.byte(i - 1u64) == '\r' { i - 1u64 } else { i }
+    (ce, i + 1u64)
+}
+
+priv fn is_fence(src: str, at: u64, ce: u64, c: u8) -> bool {
+    ce - at == 3u64 && src.byte(at) == c && src.byte(at + 1u64) == c && src.byte(at + 2u64) == c
+}
+
+/// Byte length of a leading frontmatter block (line 1 exactly `---`, through the next line that is exactly
+/// `---` or `...`, plus its EOL; an optional leading UTF-8 BOM is part of the block), or 0 if the buffer has none (including when it is unterminated).
+@budget(max_heap_allocs: 0)
+pub fn frontmatter_len(src: str) -> u64 {
+    let o: u64 = if src.len() >= 3u64 && src.byte(0u64) == 239u8 && src.byte(1u64) == 187u8 && src.byte(2u64) == 191u8 { 3u64 } else { 0u64 }
+    let (ce, nx) = line_at(src, o)
+    if !(nx > ce && is_fence(src, o, ce, '-')) { return 0u64 }
+    let at: u64 = nx
+    while at < src.len() {
+        let (ce2, nx2) = line_at(src, at)
+        if is_fence(src, at, ce2, '-') || is_fence(src, at, ce2, '.') { return nx2 }
+        at = nx2
+    }
+    0u64
+}
+
+/// Spans of `src`: an optional leading `Frontmatter` span, then `compute_body` of the remainder (shifted).
+priv fn compute_spans(src: str) -> Vec<BlockSpan> {
+    let fm: u64 = frontmatter_len(src)
+    if fm == 0u64 { return compute_body(src) }
+    let out: Vec<BlockSpan> = []
+    out.push(BlockSpan { start: 0u64, end: fm, body_end: body_end_of(src, 0u64, fm), kind: .Frontmatter, level: 0u8 })
+    if fm < src.len() {
+        let rv: view str = src[fm..src.len()]
+        let rest: str = rv.to_owned()
+        for sp in compute_body(rest) {
+            out.push(BlockSpan { start: sp.start + fm, end: sp.end + fm, body_end: sp.body_end + fm, kind: sp.kind, level: sp.level })
+        }
+    }
+    out
+}
+
+/// Derive tiling spans from `md.parse_events`. Each top-level block starts at `Batch.sources[i].start`
+/// (original-input byte offset, see D5) snapped back to a line start; it runs to the next block
+/// start, so gaps and blank lines belong to the preceding block and leading blank lines to the
+/// first. No events (empty/whitespace) => one `Other` span.
+priv fn compute_body(src: str) -> Vec<BlockSpan> {
+    let starts: Vec<u64> = []
+    let kinds: Vec<BlockKind> = []
+    let levels: Vec<u8> = []
+    let depth: u64 = 0u64
+    md.parse_events(src, .Gfm, |batch, mut _| {
+        for i in 0u64..batch.events.len {
+            let at: u64 = batch.sources[i].start
+            let ev: md.Block = batch.events[i]
+            match ev {
+                .Quote { count } => {
+                    if depth == 0u64 { starts.push(at); kinds.push(.Quote); levels.push(0u8) }
+                    depth = depth + count
+                }
+                .EndQuote { count } => { depth = sub_depth(depth, count) }
+                .Item { position, .. } => {
+                    if position is .First { .. } {
+                        if depth == 0u64 { starts.push(at); kinds.push(.List); levels.push(0u8) }
+                        depth = depth + 1u64
+                    }
+                }
+                .EndItem => {}
+                .EndList { count, .. } => { depth = sub_depth(depth, count) }
+                .Heading { level, .. } => { if depth == 0u64 { starts.push(at); kinds.push(.Heading); levels.push(level.to_u8()) } }
+                .Para { .. } => { if depth == 0u64 { starts.push(at); kinds.push(.Paragraph); levels.push(0u8) } }
+                .Rule => { if depth == 0u64 { starts.push(at); kinds.push(.Rule); levels.push(0u8) } }
+                .Code { .. } => { if depth == 0u64 { starts.push(at); kinds.push(.Code); levels.push(0u8) } }
+                .Raw { .. } => { if depth == 0u64 { starts.push(at); kinds.push(.Other); levels.push(0u8) } }
+                .Table { .. } => { if depth == 0u64 { starts.push(at); kinds.push(.Other); levels.push(0u8) } }
+            }
+        }
+    })
+    let bounds: Vec<u64> = []
+    let bkinds: Vec<BlockKind> = []
+    let blevels: Vec<u8> = []
+    for i in 0u64..starts.len() {
+        let s: u64 = if i == 0u64 { 0u64 } else { snap_line_start(src, starts[i]) }
+        let fresh: bool = bounds.len() == 0u64 || s > bounds[bounds.len() - 1u64]
+        if fresh { bounds.push(s); bkinds.push(kinds[i]); blevels.push(levels[i]) }
+    }
+    let out: Vec<BlockSpan> = []
+    if bounds.len() == 0u64 {
+        out.push(BlockSpan { start: 0u64, end: src.len(), body_end: 0u64, kind: .Other, level: 0u8 })
+        return out
+    }
+    for i in 0u64..bounds.len() {
+        let e: u64 = if i + 1u64 < bounds.len() { bounds[i + 1u64] } else { src.len() }
+        out.push(BlockSpan { start: bounds[i], end: e, body_end: body_end_of(src, bounds[i], e), kind: bkinds[i], level: blevels[i] })
+    }
+    out
+}
+
+priv fn splice(src: str, pos: u64, cut: u64, ins: str) -> str {
+    let out: str = ""
+    let head: view str = src[0u64..pos]
+    out.push(head)
+    out.push(ins)
+    let tail: view str = src[pos + cut..src.len()]
+    out.push(tail)
+    out
+}
+
+priv fn push_undo(mut n: Note, move e: Edit) {
+    n.undo.push(move e)
+    if n.undo.len() > undo_cap() {
+        let _ = (try std.Vec.remove(mut n.undo, 0u64)).ok()
+    }
+}
+
+/// A clean note over `text` (any UTF-8, kept byte-for-byte), nothing active.
+pub fn Note.new(move text: str) -> Note {
+    let spans: Vec<BlockSpan> = compute_spans(text)
+    Note { text, spans, active: .None, dirty: false, undo: [], redo: [] }
+}
+
+pub fn Note.block_count(n: Note) -> u64 { n.spans.len() }
+
+pub fn Note.undo_depth(n: Note) -> u64 { n.undo.len() }
+
+pub fn Note.redo_depth(n: Note) -> u64 { n.redo.len() }
+
+pub fn Note.is_dirty(n: Note) -> bool { n.dirty }
+
+pub fn Note.active_block(n: Note) -> Option<u64> { n.active }
+
+/// Borrowed view of the whole buffer.
+pub fn Note.text_view(n: Note) -> view str { n.text }
+
+/// Span `i` by value, or `None` if out of range.
+pub fn Note.span(n: Note, i: u64) -> Option<BlockSpan> {
+    if i >= n.spans.len() { return .None }
+    .Some(n.spans[i])
+}
+
+/// Copy of block `i`'s raw bytes (empty if out of range).
+pub fn Note.block_text(n: Note, i: u64) -> str {
+    if i >= n.spans.len() { return "" }
+    let sp: BlockSpan = n.spans[i]
+    let t: str = n.text[sp.start..sp.end]
+    t
+}
+
+/// Copy of block `i`'s content `text[start..body_end]` (no trailing blank lines; empty if out of range).
+pub fn Note.block_body(n: Note, i: u64) -> str {
+    if i >= n.spans.len() { return "" }
+    let sp: BlockSpan = n.spans[i]
+    let t: str = n.text[sp.start..sp.body_end]
+    t
+}
+
+/// Index of the block containing byte offset `pos` (the last block starting at or before it).
+pub fn Note.block_at(n: Note, pos: u64) -> u64 {
+    let idx: u64 = 0u64
+    for i in 0u64..n.spans.len() {
+        if n.spans[i].start <= pos { idx = i }
+    }
+    idx
+}
+
+/// Concatenation of all span slices; must equal `n.text` byte for byte.
+pub fn Note.joined(n: Note) -> str {
+    let out: str = ""
+    for i in 0u64..n.spans.len() {
+        let sp: BlockSpan = n.spans[i]
+        let part: view str = n.text[sp.start..sp.end]
+        out.push(part)
+    }
+    out
+}
+
+/// Structural invariant: spans are contiguous from 0 to `text.len()`, `start <= body_end <= end`, on
+/// char boundaries, there is at least one, and the active index is in range.
+pub fn Note.check(n: Note) -> bool {
+    if n.spans.len() == 0u64 { return false }
+    let at: u64 = 0u64
+    for i in 0u64..n.spans.len() {
+        let sp: BlockSpan = n.spans[i]
+        if sp.start != at || sp.end < sp.start { return false }
+        if sp.body_end < sp.start || sp.body_end > sp.end { return false }
+        if !n.text.is_char_boundary(sp.end) || !n.text.is_char_boundary(sp.body_end) { return false }
+        at = sp.end
+    }
+    if at != n.text.len() { return false }
+    if n.active is .Some(a) && a >= n.spans.len() { return false }
+    n.joined() == n.text
+}
+
+/// Mount block `i` for editing. Any previously active block is deactivated first (re-deriving
+/// spans), so `i` is resolved by byte offset afterwards. False if `i` is out of range.
+pub fn Note.activate_block(mut n: Note, i: u64) -> bool {
+    if i >= n.spans.len() { return false }
+    let target: u64 = n.spans[i].start
+    if n.active is .Some(_) { n.deactivate_block() }
+    n.active = .Some(n.block_at(target))
+    true
+}
+
+/// Unmount the active block and re-derive spans from the buffer. Never changes bytes.
+pub fn Note.deactivate_block(mut n: Note) {
+    if n.active is .None { return }
+    if !incremental_spans(mut n) { n.spans = compute_spans(n.text) }
+    n.active = .None
+}
+
+/// True if `t` holds a code-fence marker or a frontmatter delimiter line: edits touching these can move
+/// block boundaries far from the edited block, so they always take the full re-parse.
+priv fn has_marker(t: str) -> bool {
+    if t.contains("```") || t.contains("~~~") { return true }
+    let at: u64 = 0u64
+    while at < t.len() {
+        let (ce, nx) = line_at(t, at)
+        if is_fence(t, at, ce, '-') || is_fence(t, at, ce, '.') { return true }
+        at = nx
+    }
+    false
+}
+
+/// Re-parse only blocks `[i-1, i+1]` around the active block `i`. Span offsets are already current (edits
+/// shift the suffix as they go), so the prefix and suffix are reused as is. Returns false, leaving spans
+/// untouched, when the window is not provably stable: whole-buffer window, a fence or frontmatter
+/// delimiter in the edited text, an old Code/Frontmatter block, or a re-parsed neighbour that differs
+/// from the reused one (the edit merged into it or split it).
+priv fn incremental_spans(mut n: Note) -> bool {
+    let .Some(i) = n.active else { return false }
+    let len: u64 = n.spans.len()
+    if i >= len { return false }
+    let a: u64 = if i > 0u64 { i - 1u64 } else { 0u64 }
+    let b: u64 = if i + 2u64 < len { i + 2u64 } else { len }
+    if a == 0u64 && b == len { return false }
+    let sp: BlockSpan = n.spans[i]
+    if sp.kind == .Code || sp.kind == .Frontmatter { return false }
+    let bv: view str = n.text[sp.start..sp.end]
+    if has_marker(bv.to_owned()) { return false }
+    let ws: u64 = n.spans[a].start
+    let we: u64 = n.spans[b - 1u64].end
+    let wv: view str = n.text[ws..we]
+    let win: Vec<BlockSpan> = compute_spans(wv.to_owned())
+    let m: u64 = win.len()
+    if m == 0u64 { return false }
+    let first: BlockSpan = win[0u64]
+    let last: BlockSpan = win[m - 1u64]
+    let f: BlockSpan = BlockSpan { start: first.start + ws, end: first.end + ws, body_end: first.body_end + ws, kind: first.kind, level: first.level }
+    let l: BlockSpan = BlockSpan { start: last.start + ws, end: last.end + ws, body_end: last.body_end + ws, kind: last.kind, level: last.level }
+    if a < i && f != n.spans[a] { return false }
+    if b - 1u64 > i && l != n.spans[b - 1u64] { return false }
+    let out: Vec<BlockSpan> = []
+    for k in 0u64..a { out.push(n.spans[k]) }
+    for k in 0u64..m {
+        let w: BlockSpan = win[k]
+        out.push(BlockSpan { start: w.start + ws, end: w.end + ws, body_end: w.body_end + ws, kind: w.kind, level: w.level })
+    }
+    for k in b..len { out.push(n.spans[k]) }
+    n.spans = out
+    true
+}
+
+/// Replace `cut` bytes at `pos` inside active block `i` with `ins`; spans stay stable.
+priv fn replace_in_active(mut n: Note, i: u64, pos: u64, cut: u64, ins: str) {
+    let sp: BlockSpan = n.spans[i]
+    let removedv: view str = n.text[pos..pos + cut]
+    let removed: str = removedv.to_owned()
+    if removed == ins { return }
+    let new_len: u64 = ins.len()
+    n.text = splice(n.text, pos, cut, ins)
+    let new_end: u64 = (sp.end + new_len) - cut
+    n.spans[i].end = new_end
+    n.spans[i].body_end = body_end_of(n.text, sp.start, new_end)
+    let j: u64 = i + 1u64
+    while j < n.spans.len() {
+        let s: BlockSpan = n.spans[j]
+        n.spans[j].start = (s.start + new_len) - cut
+        n.spans[j].end = (s.end + new_len) - cut
+        n.spans[j].body_end = (s.body_end + new_len) - cut
+        j = j + 1u64
+    }
+    push_undo(mut n, Edit { pos, removed, inserted: ins.clone() })
+    n.redo.clear()
+    n.dirty = true
+}
+
+/// Replace the active block's bytes (including its trailing blank lines) with `new_text`.
+/// Spans stay stable while editing; one undo entry; sets dirty. False if nothing is active.
+pub fn Note.edit_active_block(mut n: Note, new_text: str) -> bool {
+    let .Some(i) = n.active else { return false }
+    let sp: BlockSpan = n.spans[i]
+    replace_in_active(mut n, i, sp.start, sp.end - sp.start, new_text)
+    true
+}
+
+/// Replace only the active block's body `[start, body_end)`, preserving the separator after it.
+/// One undo entry; sets dirty (unless unchanged). False if nothing is active.
+pub fn Note.edit_active_body(mut n: Note, new_body: str) -> bool {
+    let .Some(i) = n.active else { return false }
+    let sp: BlockSpan = n.spans[i]
+    replace_in_active(mut n, i, sp.start, sp.body_end - sp.start, new_body)
+    true
+}
+
+/// Move the active block to the next block. False (and stays put) at the last block or if inactive.
+pub fn Note.move_next_block(mut n: Note) -> bool {
+    let .Some(i) = n.active else { return false }
+    let start: u64 = n.spans[i].start
+    n.deactivate_block()
+    let idx: u64 = n.block_at(start)
+    if idx + 1u64 < n.spans.len() {
+        n.active = .Some(idx + 1u64)
+        return true
+    }
+    n.active = .Some(idx)
+    false
+}
+
+/// Move the active block to the previous block. False (and stays put) at the first block or if inactive.
+pub fn Note.move_prev_block(mut n: Note) -> bool {
+    let .Some(i) = n.active else { return false }
+    let start: u64 = n.spans[i].start
+    n.deactivate_block()
+    let idx: u64 = n.block_at(start)
+    if idx > 0u64 {
+        n.active = .Some(idx - 1u64)
+        return true
+    }
+    n.active = .Some(idx)
+    false
+}
+
+/// Backspace-at-block-start: join the active block onto the previous one. The gap between the previous
+/// block's body and this block (line breaks, blank lines, whitespace-only lines, trailing spaces/tabs)
+/// is replaced as follows: if it holds exactly ONE line break, the whole gap is removed (a true line
+/// join, `"# H\npara"` -> `"# Hpara"`); if it holds two or more, it collapses to ONE line break (CRLF if
+/// the gap used CRLF), merging paragraphs. One undo entry; sets dirty; the active block becomes the
+/// merged block. False if inactive, first block, or the gap is empty.
+pub fn Note.merge_with_prev_block(mut n: Note) -> bool {
+    let .Some(i) = n.active else { return false }
+    if i == 0u64 { return false }
+    let prev: BlockSpan = n.spans[i - 1u64]
+    let cur: BlockSpan = n.spans[i]
+    let trim: u64 = prev.body_end
+    let gapv: view str = n.text[trim..cur.start]
+    let gap: str = gapv.to_owned()
+    if gap.len() == 0u64 { return false }
+    let breaks: u64 = 0u64
+    for k in 0u64..gap.len() {
+        let b: u8 = gap.byte(k)
+        if b == '\n' { breaks = breaks + 1u64 }
+        else if b == '\r' && !(k + 1u64 < gap.len() && gap.byte(k + 1u64) == '\n') { breaks = breaks + 1u64 }
+    }
+    let ins: str = if breaks <= 1u64 { "" } else if gap.contains("\r\n") { "\r\n" } else { "\n" }
+    let gap_len: u64 = gap.len()
+    n.text = splice(n.text, trim, gap_len, ins)
+    push_undo(mut n, Edit { pos: trim, removed: gap, inserted: ins.clone() })
+    n.redo.clear()
+    n.dirty = true
+    n.spans = compute_spans(n.text)
+    n.active = .Some(n.block_at(trim))
+    true
+}
+
+priv fn apply_edit(mut n: Note, pos: u64, cut: u64, ins: str) {
+    n.text = splice(n.text, pos, cut, ins)
+    n.spans = compute_spans(n.text)
+    if n.active is .Some(_) { n.active = .Some(n.block_at(pos)) }
+    n.dirty = true
+}
+
+/// Undo the most recent edit (document-level; survives block switches). False if nothing to undo.
+pub fn Note.undo_edit(mut n: Note) -> bool {
+    let .Some(e) = (try n.undo.pop()).ok() else { return false }
+    apply_edit(mut n, e.pos, e.inserted.len(), e.removed)
+    n.redo.push(move e)
+    true
+}
+
+/// Redo the most recently undone edit. False if nothing to redo.
+pub fn Note.redo_edit(mut n: Note) -> bool {
+    let .Some(e) = (try n.redo.pop()).ok() else { return false }
+    apply_edit(mut n, e.pos, e.removed.len(), e.inserted)
+    push_undo(mut n, move e)
+    true
+}

@@ -1,0 +1,164 @@
+namespace core
+
+priv fn at(n: Note, i: u64) -> BlockSpan {
+    n.span(i) ?? BlockSpan { start: 9999u64, end: 9999u64, body_end: 9999u64, kind: .Other, level: 99u8 }
+}
+
+test "G1.1 dangling file symlink is refused and creates nothing outside" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.make_dir_all("outside")?
+        std.sys.Fs.symlink("../outside/new.md", "sandbox_notes/dang.md")?
+        let n: Note = Note.new("payload")
+        let r1 = try vault_create("dang.md", "payload")
+        assert r1.err() is .Some(.Escape)
+        let r2 = try vault_save(mut n, "dang.md")
+        assert r2.err() is .Some(.Escape)
+        let r3 = try vault_read("dang.md")
+        assert r3.err() is .Some(.Escape)
+        assert !std.sys.Fs.exists("outside/new.md")?
+        assert std.sys.Fs.list("outside")?.len() == 0u64
+        assert n.dirty == false
+    }
+}
+
+test "G1.1 dangling dir symlink is refused and creates nothing outside" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.symlink("../ghost", "sandbox_notes/dd")?
+        let n: Note = Note.new("payload")
+        let r1 = try vault_create("dd/x.md", "payload")
+        assert r1.err() is .Some(.Escape)
+        let r2 = try vault_save(mut n, "dd/sub/y.md")
+        assert r2.err() is .Some(.Escape)
+        assert !std.sys.Fs.exists("ghost")?
+        assert !std.sys.Fs.exists("ghost/x.md")?
+        let l: Vec<str> = vault_list()?
+        assert l.len() == 0u64
+    }
+}
+
+test "G1.1 create treats any existing entry (even a dangling link) as present" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/real.md", std.bytes.of_str("x"))?
+        let r = try vault_create("real.md", "y")
+        assert r.err() is .Some(.Exists)
+        assert vault_read("real.md")? == "x"
+    }
+}
+
+test "G1.2 merge: whitespace-only lines count as blank" {
+    let n: Note = Note.new("a\n   \nb\n")
+    assert n.block_count() == 2u64
+    n.activate_block(1u64)
+    assert n.merge_with_prev_block()
+    assert n.text == "a\nb\n" && n.check() && n.dirty
+    let t: Note = Note.new("a\n\t \n\nb\n")
+    t.activate_block(1u64)
+    assert t.merge_with_prev_block() && t.text == "a\nb\n"
+}
+
+test "G1.2 merge: single line break joins lines; one undo entry" {
+    let n: Note = Note.new("# H\npara\n")
+    assert n.block_count() == 2u64
+    n.activate_block(1u64)
+    assert n.merge_with_prev_block()
+    assert n.text == "# Hpara\n" && n.dirty && n.undo_depth() == 1u64 && n.check()
+    assert n.undo_edit() && n.text == "# H\npara\n"
+    assert n.redo_edit() && n.text == "# Hpara\n"
+}
+
+test "G1.2 merge: multi-byte UTF-8 and CRLF" {
+    let u: Note = Note.new("caf\u{e9}\n\n\u{1f9ea}b\n")
+    u.activate_block(1u64)
+    assert u.merge_with_prev_block()
+    assert u.text == "caf\u{e9}\n\u{1f9ea}b\n" && u.check()
+    assert u.undo_edit() && u.text == "caf\u{e9}\n\n\u{1f9ea}b\n"
+    let c: Note = Note.new("# H\r\npara\r\n")
+    c.activate_block(1u64)
+    assert c.merge_with_prev_block() && c.text == "# Hpara\r\n"
+    let d: Note = Note.new("a\r\n\r\n\r\nb\r\n")
+    d.activate_block(1u64)
+    assert d.merge_with_prev_block() && d.text == "a\r\nb\r\n"
+}
+
+test "G1.4 body_end, block_body, edit_active_body, level, getters" {
+    let n: Note = Note.new("# Title  \n\n\npara one\nline\n   \n\n```\ncode\n```\n")
+    assert n.check() && n.block_count() == 3u64
+    assert at(n, 0u64).kind == BlockKind.Heading && at(n, 0u64).level == 1u8
+    assert n.block_body(0u64) == "# Title"
+    assert n.block_body(1u64) == "para one\nline"
+    assert n.block_body(2u64) == "```\ncode\n```"
+    assert at(n, 1u64).level == 0u8 && at(n, 1u64).kind == BlockKind.Paragraph
+    let sp1: BlockSpan = at(n, 1u64)
+    assert sp1.start <= sp1.body_end && sp1.body_end < sp1.end
+    assert n.span(9u64) is .None
+    assert at(Note.new("### x\n"), 0u64).level == 3u8
+    assert at(Note.new("setext\n======\n"), 0u64).level == 1u8
+    assert !n.is_dirty() && n.active_block() is .None && n.text_view() == n.text
+    n.activate_block(1u64)
+    assert n.active_block() is .Some(1u64)
+    let before: str = n.text.clone()
+    assert n.edit_active_body("changed")
+    assert n.is_dirty() && n.undo_depth() == 1u64 && n.check()
+    assert n.block_body(1u64) == "changed"
+    assert n.block_text(1u64) == "changed\n   \n\n"
+    assert n.text_view().contains("changed\n   \n\n```")
+    assert n.edit_active_body("longer body\nwith two lines \u{e9}\n\n")
+    assert n.check()
+    assert n.undo_edit() && n.undo_edit() && n.text == before && n.check()
+}
+
+test "G1.4 edit_active_block keeps body_end correct and shifts later spans" {
+    let n: Note = Note.new("a\n\nb\n\nc\n")
+    n.activate_block(0u64)
+    assert n.edit_active_block("a2 \n\n\n")
+    let s0: BlockSpan = at(n, 0u64)
+    assert s0.body_end == 2u64 && s0.end == 6u64
+    assert n.block_body(0u64) == "a2" && n.check()
+    assert n.spans[1u64].start == 6u64 && n.spans[1u64].body_end == 7u64
+}
+
+test "G1.4 undo stack is capped at 1000, dropping the oldest" {
+    let n: Note = Note.new("x\n")
+    n.activate_block(0u64)
+    for i in 0u64..1005u64 {
+        assert n.edit_active_body("v${i}")
+    }
+    assert n.undo_depth() == 1000u64
+    while n.undo_edit() {}
+    assert n.undo_depth() == 0u64 && n.redo_depth() == 1000u64
+    assert n.text == "v4\n"
+    while n.redo_edit() {}
+    assert n.text == "v1004\n" && n.check()
+}
+
+test "G1.5 span start offsets are original-input bytes (CRLF, tab code, leading blanks)" {
+    let src: str = "\n\n# H\r\n\r\npara\r\n\r\n\tcode\r\n\r\n- l\r\n"
+    let n: Note = Note.new(src.clone())
+    assert n.check() && n.block_count() == 4u64
+    assert n.spans[0u64].start == 0u64 && n.spans[0u64].kind == BlockKind.Heading
+    assert n.spans[1u64].start == 9u64 && n.spans[1u64].kind == BlockKind.Paragraph
+    assert n.spans[2u64].start == 17u64 && n.spans[2u64].kind == BlockKind.Code
+    assert n.spans[3u64].start == 26u64 && n.spans[3u64].kind == BlockKind.List
+    assert n.block_body(1u64) == "para" && n.block_body(2u64) == "\tcode"
+    // raw md offsets, before our line-start snapping, must already be original-input offsets
+    let raw: Vec<u64> = []
+    md.parse_events(src, .Gfm, |batch, mut _| {
+        for i in 0u64..batch.events.len {
+            if batch.events[i] is .Heading { .. } || batch.events[i] is .Para { .. } || batch.events[i] is .Code { .. } {
+                raw.push(batch.sources[i].start)
+            }
+        }
+    })
+    assert raw.len() == 4u64 && raw[0u64] == 2u64 && raw[1u64] == 9u64
+    assert raw[2u64] == 17u64
+}
+
+test "G1.5 a BOM is counted in offsets" {
+    let src: str = "\u{feff}# H\n\npara\n"
+    let n: Note = Note.new(src.clone())
+    assert n.check() && n.block_count() == 2u64
+    assert n.spans[1u64].start == 8u64 && n.joined() == src
+}

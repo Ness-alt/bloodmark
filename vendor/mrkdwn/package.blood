@@ -1,0 +1,6 @@
+/// CommonMark to HTML over 64-byte bitmaps.
+Package {
+    name: "mrkdwn"
+    src: "."
+    caps: []
+}

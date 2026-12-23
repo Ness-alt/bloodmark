@@ -1,0 +1,44 @@
+namespace core
+
+/// Why a vault-relative path was rejected. Closed enum.
+@derive(Copy, Eq)
+pub enum PathError { Empty, Absolute, Backslash, Nul, Control, Traversal, EmptySegment, NotMarkdown }
+
+/// Strict validation of a path relative to `sandbox_notes/`. Pure; no filesystem access.
+/// Rejects: empty, absolute (`/x`, anything containing `:`), backslashes, NUL, other control bytes,
+/// `.` or `..` segments anywhere, empty segments (`a//b`, trailing `/`), and any final segment that
+/// is not `<non-empty stem>.md` (lowercase). Symlink escapes need I/O and are checked in the vault layer.
+@budget(max_heap_allocs: 0)
+pub fn path_error(rel: str) -> Option<PathError> {
+    let n: u64 = rel.len()
+    if n == 0u64 { return .Some(.Empty) }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = rel.byte(i)
+        if b == 0u8 { return .Some(.Nul) }
+        if b == '\\' { return .Some(.Backslash) }
+        if b < 32u8 || b == 127u8 { return .Some(.Control) }
+        i = i + 1u64
+    }
+    if rel.byte(0u64) == '/' { return .Some(.Absolute) }
+    if rel.contains(":") { return .Some(.Absolute) }
+    let seg_start: u64 = 0u64
+    let k: u64 = 0u64
+    while k <= n {
+        if k == n || rel.byte(k) == '/' {
+            let seg: view str = rel[seg_start..k]
+            if seg.len() == 0u64 { return .Some(.EmptySegment) }
+            if seg == "." || seg == ".." { return .Some(.Traversal) }
+            if k == n {
+                if !seg.ends_with(".md") || seg.len() <= 3u64 { return .Some(.NotMarkdown) }
+            }
+            seg_start = k + 1u64
+        }
+        k = k + 1u64
+    }
+    .None
+}
+
+pub fn is_valid_path(rel: str) -> bool {
+    path_error(rel) is .None
+}

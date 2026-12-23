@@ -1,0 +1,94 @@
+namespace app
+
+priv fn cc_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_pure(mut st, move mm)
+    if st.has_want {
+        c.focus(line_id(st.want))
+        st.has_want = false
+    }
+    c
+}
+
+priv fn cc_press(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, key: ui.KeyIn) {
+    w.input_with(mut s, ui.Input.Key { key, mods: ui.Mods {} }, draw, cc_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn cc_focus(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, j: u64) {
+    w.input_with(mut s, ui.Input.Focus { id: line_id(j) }, draw, cc_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "arrow-key-only caret move: Return splits at the live caret (mid-line)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("hello world\n"))?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(0u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        cc_focus(mut w, mut s, mut sh, 0u64)
+        cc_press(mut w, mut s, mut sh, .Home)
+        for _k in 0u64..5u64 { cc_press(mut w, mut s, mut sh, .Right) }
+        let a = dbg("app sel=${s.lines[0u64].selection.caret} live=${w.eph.caret is .Some(_)}")
+        sync_live(mut s, w)
+        cc_press(mut w, mut s, mut sh, .Enter)
+        assert s.lines.len() == 2u64
+        assert s.lines[0u64].value == "hello" && s.lines[1u64].value == " world"
+    }
+}
+
+test "Return at end of line adds an empty line; Return after End key; Home then Return pushes whole line down" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("hello world\n"))?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(0u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        cc_focus(mut w, mut s, mut sh, 0u64)
+        cc_press(mut w, mut s, mut sh, .End)
+        sync_live(mut s, w)
+        cc_press(mut w, mut s, mut sh, .Enter)
+        assert s.lines.len() == 2u64 && s.lines[0u64].value == "hello world" && s.lines[1u64].value == ""
+        cc_focus(mut w, mut s, mut sh, 0u64)
+        cc_press(mut w, mut s, mut sh, .Home)
+        sync_live(mut s, w)
+        cc_press(mut w, mut s, mut sh, .Enter)
+        assert s.lines.len() == 3u64 && s.lines[0u64].value == "" && s.lines[1u64].value == "hello world"
+    }
+}
+
+test "sync_live only touches the focused line field; filter, new-note and search fields are unaffected" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str("one two\nthree four\n"))?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(0u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        cc_focus(mut w, mut s, mut sh, 1u64)
+        cc_press(mut w, mut s, mut sh, .Home)
+        cc_press(mut w, mut s, mut sh, .Right)
+        cc_press(mut w, mut s, mut sh, .Right)
+        cc_press(mut w, mut s, mut sh, .Right)
+        sync_live(mut s, w)
+        assert s.lines[1u64].selection.caret == 3u64 && s.lines[0u64].selection.caret == 0u64
+        update_pure(mut s, Msg.Filter("ab"))
+        update_pure(mut s, Msg.NewName("nn"))
+        update_pure(mut s, Msg.Search("x"))
+        assert s.filter == "ab" && s.new_name == "nn"
+        assert s.lines[1u64].selection.caret == 3u64 && s.lines.len() == 2u64
+        cc_press(mut w, mut s, mut sh, .Enter)
+        assert s.lines.len() == 3u64 && s.lines[1u64].value == "thr" && s.lines[2u64].value == "ee four"
+    }
+}

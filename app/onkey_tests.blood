@@ -1,0 +1,51 @@
+namespace app
+
+enum KMsg { Changed { change: ui.FieldChange }, Enter, Back, Up, Esc }
+
+struct KApp { f: ui.TextField = ui.TextField { value: "hello" }, enters: u64 = 0, backs: u64 = 0, ups: u64 = 0, escs: u64 = 0 }
+
+fn k_changed(move change: ui.FieldChange) -> KMsg { .Changed { change: move change } }
+
+priv fn k_draw(s: KApp, mut v: ui.View<KMsg>) {
+    v.col("root", ui.Box {}, |mut v| {
+        v.text_field("f", "Line", s.f, ui.FieldSpec {}, k_changed)
+        v.on_key(.Enter, ui.Mods {}, KMsg.Enter)
+        v.on_key(.Backspace, ui.Mods {}, KMsg.Back)
+        v.on_key(.Up, ui.Mods {}, KMsg.Up)
+        v.on_key(.Escape, ui.Mods {}, KMsg.Esc)
+    })
+}
+
+priv fn k_on(mut s: KApp, move msg: KMsg, move cmds: ui.Cmds<KMsg>) -> ui.Cmds<KMsg> {
+    match msg {
+        .Changed { change } => { let _ = s.f.apply_change(change) }
+        .Enter => { s.enters += 1u64 }
+        .Back => { s.backs += 1u64 }
+        .Up => { s.ups += 1u64 }
+        .Esc => { s.escs += 1u64 }
+    }
+    cmds
+}
+
+test "step2 proof: on_key fires inside a focused text_field and typing reaches on()" {
+    let app = KApp {}
+    let w = ui.Scene.open<KMsg>(32, 300.0, 120.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, k_draw)
+    let id = ui.key("root").child("f")
+    w.input_with(mut app, ui.Input.Focus { id }, k_draw, k_on)
+    w.input_with(mut app, ui.Input.Commit { text: "XY", composed: false }, k_draw, k_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, k_draw)
+    let typed = app.f.value.clone()
+    let sel_a = app.f.selection.anchor
+    let sel_c = app.f.selection.caret
+    let a = dbg("PROOF value=${typed} anchor=${sel_a} caret=${sel_c}")
+    w.input_with(mut app, ui.Input.Key { key: .Enter }, k_draw, k_on)
+    w.input_with(mut app, ui.Input.Key { key: .Backspace }, k_draw, k_on)
+    w.input_with(mut app, ui.Input.Key { key: .Up }, k_draw, k_on)
+    w.input_with(mut app, ui.Input.Key { key: .Escape }, k_draw, k_on)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, k_draw)
+    let b = dbg("PROOF2 enters=${app.enters} backs=${app.backs} ups=${app.ups} escs=${app.escs} value=${app.f.value.clone()}")
+    assert typed.len() > 5u64
+    assert app.enters == 1u64 && app.escs == 1u64 && app.ups == 1u64
+}

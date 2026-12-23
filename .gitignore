@@ -1,0 +1,12 @@
+.blood/
+target/
+build/
+dist/
+.DS_Store
+*.tmp
+.env
+.env.*
+!.env.example
+app/app
+artifacts/
+sandbox_notes/test/

@@ -1,0 +1,147 @@
+namespace app
+
+priv fn seed(rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "sandbox_notes"
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.make_dir_all("sandbox_notes/sub")?
+    std.sys.Fs.write("sandbox_notes/${rel}", std.bytes.of_str(text))?
+}
+
+priv fn seeded() -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    seed("a.md", "# A\n\nsee [[b|Bee]] and [[nope]]\n")?
+    seed("b.md", "# B\n\nbody\n")?
+    seed("sub/Deep_Note.md", "deep\n")?
+    init_state()
+}
+
+priv fn dirty_it(mut s: State) {
+    assert s.note.activate_block(1u64)
+    assert s.note.edit_active_body("changed text")
+    s.note.deactivate_block()
+}
+
+test "init lists the vault, filter is case-insensitive substring" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = seeded()?
+        assert s.fatal.len() == 0u64 && s.files.len() == 3u64
+        update(mut s, Msg.Filter("DEEP"))
+        let vis = visible_files(s)
+        assert vis.len() == 1u64 && s.files[vis[0u64]] == "sub/Deep_Note.md"
+        update(mut s, Msg.Filter("sub/"))
+        assert visible_files(s).len() == 1u64
+        update(mut s, Msg.Filter(""))
+        assert visible_files(s).len() == 3u64
+        update(mut s, Msg.Filter("zzz"))
+        assert visible_files(s).len() == 0u64
+    }
+}
+
+test "missing sandbox_notes shows the fatal error screen state" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = init_state()
+        assert s.fatal.len() > 0u64 && s.files.len() == 0u64
+    }
+}
+
+test "wikilinks resolve by basename, case and path; missing stay unresolved" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = seeded()?
+        assert core.resolve_link(s.files.clone(), "b") == "b.md"
+        assert core.resolve_link(s.files.clone(), "B") == "b.md"
+        assert core.resolve_link(s.files.clone(), "deep_note") == "sub/Deep_Note.md"
+        assert core.resolve_link(s.files.clone(), "sub/deep_note.md") == "sub/Deep_Note.md"
+        assert core.resolve_link(s.files.clone(), "nope") == ""
+        update(mut s, Msg.Open("a.md"))
+        assert s.has_note && s.cur == "a.md"
+        let found: u64 = 0u64
+        for ln in s.rl {
+            for lk in ln.links {
+                found = found + 1u64
+                if lk.target == "b" { assert lk.path == "b.md" && lk.label == "Bee" }
+                if lk.target == "nope" { assert lk.path == "" }
+            }
+        }
+        assert found == 2u64
+    }
+}
+
+test "clicking a link target opens that note through the dirty guard" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = seeded()?
+        update(mut s, Msg.Open("a.md"))
+        dirty_it(mut s)
+        assert s.dirty()
+        update(mut s, Msg.Open("b.md"))
+        assert s.pend is .Open && s.cur == "a.md"
+        update(mut s, Msg.GuardCancel)
+        assert s.pend is .None && s.cur == "a.md" && s.dirty()
+        update(mut s, Msg.Open("b.md"))
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "b.md" && !s.dirty()
+        assert std.sys.Fs.read_text("sandbox_notes/a.md")? == "# A\n\nsee [[b|Bee]] and [[nope]]\n"
+    }
+}
+
+test "guard Save writes the old note, then continues" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = seeded()?
+        update(mut s, Msg.Open("a.md"))
+        dirty_it(mut s)
+        update(mut s, Msg.Open("sub/Deep_Note.md"))
+        update(mut s, Msg.GuardSave)
+        assert s.cur == "sub/Deep_Note.md" && !s.dirty() && s.pend is .None
+        assert std.sys.Fs.read_text("sandbox_notes/a.md")?.contains("changed text")
+    }
+}
+
+test "new note validates the name, shows the error, and creates through the guard" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = seeded()?
+        update(mut s, Msg.NewToggle)
+        update(mut s, Msg.NewName("../evil.md"))
+        update(mut s, Msg.NewCreate)
+        assert s.new_err.len() > 0u64 && s.files.len() == 3u64
+        update(mut s, Msg.NewName("notes.txt"))
+        update(mut s, Msg.NewCreate)
+        assert s.new_err == "name must be lowercase and end in .md"
+        update(mut s, Msg.NewName("a.md"))
+        update(mut s, Msg.NewCreate)
+        assert s.new_err == "a note with that name already exists"
+        update(mut s, Msg.NewName("fresh/idea.md"))
+        update(mut s, Msg.NewCreate)
+        assert s.new_err.len() == 0u64 && s.cur == "fresh/idea.md" && s.files.len() == 4u64 && !s.new_open
+        update(mut s, Msg.Open("a.md"))
+        dirty_it(mut s)
+        update(mut s, Msg.NewToggle)
+        update(mut s, Msg.NewName("later.md"))
+        update(mut s, Msg.NewCreate)
+        assert s.pend is .New && s.files.len() == 4u64
+        update(mut s, Msg.GuardDiscard)
+        assert s.cur == "later.md" && s.files.len() == 5u64
+    }
+}
+
+test "undo and redo buttons call core and refresh the render" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = seeded()?
+        update(mut s, Msg.Open("b.md"))
+        dirty_it(mut s)
+        s.rebuild()
+        update(mut s, Msg.Undo)
+        assert s.note.joined() == "# B\n\nbody\n"
+        update(mut s, Msg.Redo)
+        assert s.note.joined().contains("changed text")
+    }
+}
+
+test "draw builds headless with sidebar, guard and document" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = seeded()?
+        update(mut s, Msg.Open("a.md"))
+        let w = ui.Scene.open<Msg>(64, 1100.0, 700.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.slab.shown.find(ui.key("root").child("body").child("side")) is .Some(_)
+        assert w.slab.shown.find(ui.key("root").child("body").child("main").child("doc")) is .Some(_)
+    }
+}

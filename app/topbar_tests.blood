@@ -1,0 +1,138 @@
+namespace app
+
+priv fn tb_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else { assert false; return ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+    w.slab.shown.laid[ix]
+}
+
+test "TB top bar: Redo pinned 16px from the right edge, path starts at 293 with the note body, at 1180" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = State.new()
+        s.note = core.Note.new("# Hi\n\ntext\n")
+        s.has_note = true
+        s.cur = "rock_world/t.md"
+        s.rebuild()
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let top = ui.key("root").child("top")
+        let redo = tb_rect(w, top.child("tb").child("redo"))
+        let bar = tb_rect(w, top)
+        let cur = tb_rect(w, top.child("tt").child("pre"))
+        let doc = tb_rect(w, ui.key("root").child("body").child("main").child("doc"))
+        dbg(redo.right())
+        dbg(redo.y)
+        dbg(redo.h)
+        dbg(bar.w)
+        dbg(bar.h)
+        dbg(cur.x)
+        dbg(doc.x)
+        assert bar.w == 1180.0 && bar.h == 38.0
+        assert std.f32.abs(redo.right() - (1180.0 - 16.0)) < 0.01
+        assert std.f32.abs(redo.y + redo.h / 2.0 - 19.0) < 0.01
+        assert cur.x == 293.0 && cur.x == doc.x
+    }
+}
+
+test "TB top bar tracks the right edge at 1600" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = State.new()
+        s.note = core.Note.new("# Hi\n\ntext\n")
+        s.has_note = true
+        s.cur = "rock_world/t.md"
+        s.rebuild()
+        let w = ui.Scene.open<Msg>(64, 1600.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let top = ui.key("root").child("top")
+        let redo = tb_rect(w, top.child("tb").child("redo"))
+        let bar = tb_rect(w, top)
+        let cur = tb_rect(w, top.child("tt").child("pre"))
+        let doc = tb_rect(w, ui.key("root").child("body").child("main").child("doc"))
+        dbg(redo.right())
+        dbg(redo.y)
+        dbg(redo.h)
+        dbg(bar.w)
+        dbg(bar.h)
+        dbg(cur.x)
+        dbg(doc.x)
+        assert bar.w == 1600.0 && bar.h == 38.0
+        assert std.f32.abs(redo.right() - (1600.0 - 16.0)) < 0.01
+        assert std.f32.abs(redo.y + redo.h / 2.0 - 19.0) < 0.01
+        assert cur.x == 293.0 && cur.x == doc.x
+    }
+}
+
+test "TB 760 wide: long path ends before the button group, sidebar open and hidden" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        for open in [true, false] {
+            let s = State.new()
+            s.note = core.Note.new("# Hi\n\ntext\n")
+            s.has_note = true
+            s.cur = "rock_world/generated/assays/a_really_quite_long_assay_ledger_name_2026.md"
+            s.side_open = open
+            s.rebuild()
+            let w = ui.Scene.open<Msg>(64, 760.0, 480.0)
+            let sh = ui.Window.headless(.Dark)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let top = ui.key("root").child("top")
+            let tt = top.child("tt")
+            let cur = tb_rect(w, tt.child("cur"))
+            let side = tb_rect(w, top.child("tb").child("side"))
+            let redo = tb_rect(w, top.child("tb").child("redo"))
+            let doc = tb_rect(w, ui.key("root").child("body").child("main").child("doc"))
+            let brand = tb_rect(w, top.child("brandw").child("brand"))
+            assert cur.right() < side.x
+            assert side.x > brand.right()
+            assert redo.right() <= 760.0
+            assert cur.x == doc.x
+            assert cur.x == body_x(open)
+        }
+    }
+}
+
+test "TB sidebar toggle: hidden removes the sidebar and widens main, Cmd+\\ message toggles" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = State.new()
+        s.note = core.Note.new("# Hi\n")
+        s.has_note = true
+        s.cur = "t.md"
+        s.rebuild()
+        assert s.side_open
+        update_pure(mut s, .ToggleSide)
+        assert !s.side_open
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let body = ui.key("root").child("body")
+        assert w.slab.shown.find(body.child("side")) is .None
+        let m = tb_rect(w, body.child("main"))
+        assert m.x == 0.0 && m.w == 1180.0
+        update_pure(mut s, .ToggleSide)
+        assert s.side_open
+        update_pure(mut s, .NewKey)
+        update_pure(mut s, .ToggleSide)
+        update_pure(mut s, .FocusFilter)
+        assert s.side_open
+    }
+}
+
+test "TB ellipsize keeps short names, middles long ones, never splits a char" {
+    assert ellipsize("a.md", 10u64) == "a.md"
+    let e = ellipsize("0123456789abcdefghij.md", 12u64)
+    assert e.len() <= 14u64 && e.starts_with("0123456")
+    let u = ellipsize("ééééééééééééééééééééé.md", 12u64)
+    assert u.len() > 0u64
+}
+
+test "TB sidebar budget: unicode_and_entities.md at depth 2 fits, a long name is middled within budget" {
+    let b: u64 = row_budget(2u64, false)
+    assert "unicode_and_entities.md".len() <= b
+    assert ellipsize("unicode_and_entities.md", b) == "unicode_and_entities.md"
+    let long: str = "a_deliberately_very_long_note_name_for_truncation_checks.md"
+    let e: str = ellipsize(long.clone(), b)
+    assert e.len() < long.len()
+    assert e.len() <= b + 2u64
+    assert e.contains("\u{2026}")
+    assert e.ends_with(".md")
+}
