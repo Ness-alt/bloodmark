@@ -1,10 +1,14 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum LK { Para, Heading, Code, Quote, Bullet, Raw, Rule, Front, Table }
+pub enum LK { Para, Heading, Code, Quote, Bullet, Task, Raw, Rule, Front, Table }
 
 /// A wikilink shown under its line. `path` is the resolved vault path, or "" when the target is missing.
-pub struct RLink { label: str, target: str, path: str }
+/// `ext` marks an external (`http(s)`, `mailto:`, ...) link: it gets a muted, non-navigating chip.
+pub struct RLink { label: str, target: str, path: str, ext: bool }
+
+/// An inline markdown link as parsed: its visible label and the destination as written.
+pub struct MdLink { label: str, dest: str }
 
 /// One rendered display line, derived from block `block` of the note.
 pub struct RLine { block: u64, kind: LK, level: u8, quote: u8, text: str, links: Vec<RLink> }
@@ -16,13 +20,29 @@ pub fn trim_nl(s: str) -> str {
     v.to_owned()
 }
 
-priv fn inline_plain(mut sc: md.Inlines, d: [u8]) -> str {
+/// Inline markdown as plain text: emphasis and code markers are dropped (`md` emits only the inner text), a link shows
+/// its label, and each link is also appended to `mls`.
+priv fn inline_plain(mut sc: md.Inlines, d: [u8], mut mls: Vec<MdLink>) -> str {
     let out: str = ""
+    let lstart: u64 = 0u64
+    let ldest: str = ""
     sc.parse(d, |inl: md.Inline| {
         match inl {
             .Text { text } => out.push(std.text.from_utf8_lossy(text))
             .Code { text } => out.push(std.text.from_utf8_lossy(text))
-            .Autolink { text, .. } => out.push(std.text.from_utf8_lossy(text))
+            .Link { dest, .. } => {
+                lstart = out.len()
+                ldest = std.text.from_utf8_lossy(dest)
+            }
+            .EndLink => {
+                let lv: view str = out[lstart..out.len()]
+                mls.push(MdLink { label: lv.to_owned(), dest: ldest.clone() })
+            }
+            .Autolink { text, .. } => {
+                let t: str = std.text.from_utf8_lossy(text)
+                out.push(t.clone())
+                mls.push(MdLink { label: t.clone(), dest: t })
+            }
             .Break { kind } => out.push(if kind is .Hard { "\n" } else { " " })
             _ => {}
         }
@@ -45,7 +65,7 @@ pub fn split_links(plain: str, files: Vec<str>) -> (str, Vec<RLink>) {
         let label: str = if w.has_alias { av.to_owned() } else if target.len() > 0u64 { target.clone() } else { hv.to_owned() }
         disp.push(label.clone())
         let path: str = core.resolve_link(files, target.clone())
-        links.push(RLink { label, target, path })
+        links.push(RLink { label, target, path, ext: false })
         at = w.end
     }
     let rest: view str = plain[at..plain.len()]
@@ -53,13 +73,41 @@ pub fn split_links(plain: str, files: Vec<str>) -> (str, Vec<RLink>) {
     (disp, links)
 }
 
-priv fn push_line(mut out: Vec<RLine>, block: u64, kind: LK, level: u8, quote: u8, plain: str, files: Vec<str>) {
+/// True for a destination that leaves the vault: `scheme://...` or `mailto:`.
+pub fn is_external(dest: str) -> bool { dest.contains("://") || dest.starts_with("mailto:") }
+
+/// Chip for a markdown link. A relative `.md` destination is resolved against `cur`'s folder (`core.resolve_rel`);
+/// it is navigable only when the resolved path is in `files`. External links never navigate (the app is offline).
+pub fn md_link(files: Vec<str>, cur: str, m: MdLink) -> RLink {
+    if is_external(m.dest.clone()) { return RLink { label: m.label.clone(), target: m.dest.clone(), path: "", ext: true } }
+    let p: str = core.resolve_rel(core.path_dir(cur), m.dest.clone())
+    let hit: str = ""
+    if p.len() > 0u64 {
+        for f in files { if f == p { hit = p.clone() } }
+    }
+    RLink { label: m.label.clone(), target: m.dest.clone(), path: hit, ext: false }
+}
+
+priv fn push_line(mut out: Vec<RLine>, block: u64, kind: LK, level: u8, quote: u8, plain: str, files: Vec<str>, cur: str, mls: Vec<MdLink>) {
     if kind is .Code || kind is .Raw || kind is .Front || kind is .Table {
         out.push(RLine { block, kind, level, quote, text: trim_nl(plain), links: [] })
         return
     }
     let (text, links) = split_links(plain, files)
+    for m in mls { links.push(md_link(files, cur, m)) }
     out.push(RLine { block, kind, level, quote, text, links })
+}
+
+/// A table row's cells as plain text (links reduced to their labels, markers dropped), re-joined as `| a | b |` with `|` escaped.
+priv fn table_row_plain(row: str, mut sc: md.Inlines) -> str {
+    let out: str = "|"
+    for c in table_cells(row) {
+        let junk: Vec<MdLink> = []
+        let bytes = std.bytes.of_str(c)
+        let t: str = inline_plain(mut sc, bytes.view_of(), mut junk)
+        out.push(" ${std.text.replace(t, "|", "\\|")} |")
+    }
+    out
 }
 
 /// A GFM table delimiter row: only `|`, `-`, `:` and blanks, with at least one `-`.
@@ -129,39 +177,53 @@ priv fn front_lines(body: str, block: u64, mut out: Vec<RLine>) {
 }
 
 /// Parse block `src` with `md.parse_events` and append its display lines to `out`.
-pub fn render_block(src: str, block: u64, files: Vec<str>, mut out: Vec<RLine>) {
+pub fn render_block(src: str, block: u64, files: Vec<str>, mut out: Vec<RLine>) { render_block_in(src, block, files, "", mut out) }
+
+/// `render_block` for a note at vault path `cur` (markdown links resolve against its folder).
+pub fn render_block_in(src: str, block: u64, files: Vec<str>, cur: str, mut out: Vec<RLine>) {
     let qd: u64 = 0u64
     let bullet: bool = false
+    let task: u8 = 0u8
     md.parse_events(src, .Gfm, |batch: md.Batch, mut sc: md.Inlines| {
         for i in 0u64..batch.events.len {
             match batch.events[i] {
                 .Quote { count } => { qd = qd + count }
                 .EndQuote { count } => { qd = if qd >= count { qd - count } else { 0u64 } }
-                .Item { .. } => { bullet = true }
+                .Item { task: tk, .. } => {
+                    bullet = true
+                    task = if tk is .Checked { 2u8 } else if tk is .Unchecked { 1u8 } else { 0u8 }
+                }
                 .Heading { level, text } => {
-                    push_line(mut out, block, .Heading, level.to_u8(), qd.to_u8(), inline_plain(mut sc, text.slice(batch.text)), files)
+                    let mls: Vec<MdLink> = []
+                    let plain: str = inline_plain(mut sc, text.slice(batch.text), mut mls)
+                    push_line(mut out, block, .Heading, level.to_u8(), qd.to_u8(), plain, files, cur, mls)
                 }
                 .Para { text, .. } => {
-                    let k: LK = if bullet { .Bullet } else if qd > 0u64 { .Quote } else { .Para }
+                    let k: LK = if bullet && task > 0u8 { .Task } else if bullet { .Bullet } else if qd > 0u64 { .Quote } else { .Para }
+                    let lv: u8 = if k is .Task { task - 1u8 } else { 0u8 }
                     bullet = false
-                    push_line(mut out, block, k, 0u8, qd.to_u8(), inline_plain(mut sc, text.slice(batch.text)), files)
+                    task = 0u8
+                    let mls: Vec<MdLink> = []
+                    let plain: str = inline_plain(mut sc, text.slice(batch.text), mut mls)
+                    push_line(mut out, block, k, lv, qd.to_u8(), plain, files, cur, mls)
                 }
                 .Code { text, .. } => {
-                    push_line(mut out, block, .Code, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files)
+                    push_line(mut out, block, .Code, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files, cur, [])
                 }
                 .Raw { text } => {
-                    push_line(mut out, block, .Raw, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files)
+                    push_line(mut out, block, .Raw, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files, cur, [])
                 }
                 .Table { text, .. } => {
                     let head: bool = true
                     for r in std.text.from_utf8_lossy(text.slice(batch.text)).split("\n") {
                         let row: str = trim_nl(r.clone())
                         if row.len() == 0u64 || is_sep_row(row.clone()) { continue }
-                        push_line(mut out, block, .Table, if head { 1u8 } else { 0u8 }, qd.to_u8(), row, files)
+                        let plain: str = table_row_plain(row, mut sc)
+                        push_line(mut out, block, .Table, if head { 1u8 } else { 0u8 }, qd.to_u8(), plain, files, cur, [])
                         head = false
                     }
                 }
-                .Rule => { push_line(mut out, block, .Rule, 0u8, qd.to_u8(), "", files) }
+                .Rule => { push_line(mut out, block, .Rule, 0u8, qd.to_u8(), "", files, cur, []) }
                 _ => {}
             }
         }
@@ -169,20 +231,25 @@ pub fn render_block(src: str, block: u64, files: Vec<str>, mut out: Vec<RLine>) 
 }
 
 /// Display lines for every block of `n`. A block that yields no line still gets an empty Para line so it can be clicked later.
-pub fn render_note(n: core.Note, files: Vec<str>) -> Vec<RLine> {
+pub fn render_note(n: core.Note, files: Vec<str>) -> Vec<RLine> { render_note_in(n, files, "") }
+
+/// `render_note` for the note at vault path `cur`.
+pub fn render_note_in(n: core.Note, files: Vec<str>, cur: str) -> Vec<RLine> {
     let out: Vec<RLine> = []
-    for i in 0u64..n.block_count() { render_one(n, i, files.clone(), mut out) }
+    for i in 0u64..n.block_count() { render_one_in(n, i, files, cur, mut out) }
     out
 }
 
 /// Display lines of block `i` (never empty).
-pub fn render_one(n: core.Note, i: u64, files: Vec<str>, mut out: Vec<RLine>) {
+pub fn render_one(n: core.Note, i: u64, files: Vec<str>, mut out: Vec<RLine>) { render_one_in(n, i, files, "", mut out) }
+
+pub fn render_one_in(n: core.Note, i: u64, files: Vec<str>, cur: str, mut out: Vec<RLine>) {
     let before: u64 = out.len()
     if n.span(i) is .Some(sp) && sp.kind == core.BlockKind.Frontmatter {
         front_lines(n.block_body(i), i, mut out)
         if out.len() == before { out.push(RLine { block: i, kind: .Front, level: 0u8, quote: 0u8, text: "---", links: [] }) }
     } else {
-        render_block(n.block_body(i), i, files, mut out)
+        render_block_in(n.block_body(i), i, files, cur, mut out)
     }
     if out.len() == before { out.push(RLine { block: i, kind: .Para, level: 0u8, quote: 0u8, text: "", links: [] }) }
 }

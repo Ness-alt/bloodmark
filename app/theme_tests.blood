@@ -1,67 +1,45 @@
 namespace app
 
 priv fn probe(s: State, mut v: ui.View<Msg>) {
-    let th = theme_of(s.theme)
-    let st = make_styles(mut v, th.clone(), false)
-    assert st.edf.face == th.mono
-    assert st.uif.face == th.ui
-    assert st.name == th.name
+    let st = make_styles(mut v)
+    assert st.edf.face == face_omono()
+    assert st.uif.face == face_omono()
     draw(s, mut v)
 }
 
-test "TH themes: faces are distinct slots, registered faces cover every role" {
-    let faces: Vec<u8> = [face_brand(), face_julia(), face_inter(), face_inter_semi(), face_inter_bold(), face_omono(), face_omono_semi(), face_omono_bold()]
+test "TH faces: distinct user slots; the note, code and chrome are OpenMono, only the wordmark is Astloch" {
+    let faces: Vec<u8> = [face_brand(), face_omono(), face_omono_semi(), face_omono_bold()]
     for i in 0u64..faces.len() {
         assert faces[i] >= ui.FACE_USER
         for j in (i + 1u64)..faces.len() { assert faces[i] != faces[j] }
     }
-    let b = bloodmark()
-    assert b.body == face_julia() && b.mono == face_julia() && b.h1_f == face_julia() && b.h4_f == face_julia()
-    assert b.ui == face_omono() && b.path == face_omono() && b.brand == face_brand() && b.name == "Bloodmark"
-    let c = cinnabar()
-    assert c.body == face_inter() && c.h1_f == face_inter_bold() && c.h2_f == face_inter_semi()
-    assert c.ui == face_omono() && c.ui_semi == b.ui_semi && c.path == b.path && c.ui_sz == b.ui_sz && c.cap_sz == b.cap_sz && c.path_sz == b.path_sz && c.ui_sz == 13.0 && c.body_sz == 15.0
-    assert c.mono == face_omono() && c.path == face_omono() && c.brand == face_brand() && c.name == "Cinnabar"
-    assert c.h1_sz > c.h2_sz && c.h2_sz > c.h3_sz && c.h3_sz >= c.h4_sz && c.h4_sz >= c.body_sz
 }
 
-test "TH toggle: ToggleTheme starts the fade, ThemeSwap flips the theme and ends it; no-op while fading" {
-    let s = State.new()
-    assert s.theme == 0u8 && s.fade == 0u8
-    update_pure(mut s, .ToggleTheme)
-    assert s.fade == 1u8 && s.fade_req == 1u8 && s.theme == 0u8
-    update_pure(mut s, .ToggleTheme)
-    assert s.fade == 1u8 && s.theme == 0u8
-    update_pure(mut s, .ThemeSwap)
-    assert s.theme == 1u8 && s.fade == 0u8
-    update_pure(mut s, .ToggleTheme)
-    update_pure(mut s, .ThemeSwap)
-    assert s.theme == 0u8 && s.fade == 0u8
+test "TH type scale follows Minimal: 16px body, h1 1.125em, h2 1.05em, h3 1em, h4 0.9em, h5 and h6 0.85em" {
+    assert body_sz() == 16.0 && col_w() == 640.0
+    assert h_sz(1u8) == 18.0 && h_sz(2u8) == 16.8 && h_sz(3u8) == 16.0 && h_sz(4u8) == 14.4 && h_sz(5u8) == 13.6 && h_sz(6u8) == 13.6
+    assert h_sz(1u8) > h_sz(2u8) && h_sz(2u8) > h_sz(3u8) && h_sz(3u8) > h_sz(4u8)
 }
 
-test "TH styles use the theme's face ids and the top bar button names the other theme" {
+test "TH styles use the face ids and the wordmark is drawn" {
     provide { std.sys.MemFs, std.sys.Clock.Live } {
-        for id in [0u8, 1u8] {
-            let s = State.new()
-            s.theme = id
-            s.note = core.Note.new("# Hi\n\ntext\n")
-            s.has_note = true
-            s.cur = "t.md"
-            s.rebuild()
-            let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
-            let sh = ui.Window.headless(.Dark)
-            let _ = w.step_with(s, mut sh, ui.OutlineText {}, probe)
-            let brand = ui.key("root").child("top").child("brandw").child("brand")
-            assert !(w.slab.shown.find(brand) is .None)
-        }
+        let s = State.new()
+        s.note = core.Note.new("# Hi\n\ntext\n")
+        s.has_note = true
+        s.cur = "t.md"
+        s.rebuild()
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, probe)
+        let brand = ui.key("root").child("top").child("brandw").child("brand")
+        assert !(w.slab.shown.find(brand) is .None)
     }
 }
 
-test "TH top bar at 760 is non-overlapping in both themes, sidebar open and hidden" {
+test "TH top bar at 760 is non-overlapping, sidebar open and hidden" {
     provide { std.sys.MemFs, std.sys.Clock.Live } {
-        for id in [0u8, 1u8] { for open in [true, false] {
+        for open in [true, false] {
             let s = State.new()
-            s.theme = id
             s.note = core.Note.new("# Hi\n\ntext\n")
             s.has_note = true
             s.cur = "rock_world/generated/assays/a_really_quite_long_assay_ledger_name_2026.md"
@@ -73,74 +51,13 @@ test "TH top bar at 760 is non-overlapping in both themes, sidebar open and hidd
             let top = ui.key("root").child("top")
             let cur = tb_rect(w, top.child("tt").child("cur"))
             let side = tb_rect(w, top.child("tb").child("side"))
-            let th = tb_rect(w, top.child("tb").child("theme"))
             let redo = tb_rect(w, top.child("tb").child("redo"))
             let brand = tb_rect(w, top.child("brandw").child("brand"))
-            assert cur.right() < th.x
-            assert th.x > brand.right()
+            assert cur.right() < side.x
+            assert side.x > brand.right()
             assert brand.x == 92.0 && brand.right() <= brand_w(open)
-            assert th.right() <= side.x + 0.01
             assert side.right() <= redo.x + 0.01
             assert redo.right() <= 760.0 - 16.0 + 0.01
-        } }
-    }
-}
-
-priv fn chrome_rects(theme: u8, search: bool) -> Vec<f32> needs { std.sys.Fs, std.sys.Clock } {
-    let s = State.new()
-    s.theme = theme
-    s.files = ["a.md", "rock_world/b.md", "rock_world/minerals/unicode_and_entities.md"]
-    s.open = ["rock_world", "rock_world/minerals"]
-    s.note = core.Note.new("# Hi\n\ntext\n")
-    s.has_note = true
-    s.cur = "rock_world/b.md"
-    s.rebuild()
-    s.status = "Saved"
-    s.mentions = [core.Backlink { source: "a.md", offset: 0u64, line: 1u64, snippet: "a long enough snippet to be clipped by the mention budget in both themes of the app" }]
-    if search {
-        s.searching = true
-        s.query = "hi"
-        s.hits = [core.Hit { path: "a.md", offset: 0u64, line: 2u64, snippet: "a hit snippet that is long enough to need clipping in the narrow sidebar column" }]
-    }
-    let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
-    let sh = ui.Window.headless(.Dark)
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    let root = ui.key("root")
-    let top = root.child("top")
-    let side = root.child("body").child("side")
-    let doc = root.child("body").child("main").child("doc")
-    let ids: Vec<ui.Id> = [top, top.child("tt").child("pre"), top.child("tt").child("cur"), top.child("tb"), side, side.child("searchrow")]
-    for k in ["theme", "side", "new", "save", "undo", "redo"] { ids.push(top.child("tb").child(k)) }
-    for k in ["load", "blocks", "words", "msg", "hints", "frame"] { ids.push(root.child("status").child(k)) }
-    if search {
-        ids.push(side.child("hits").child("g0"))
-        ids.push(side.child("hits").child("h0"))
-        ids.push(side.child("hits").child("h0").child("sn"))
-    } else {
-        for i in 0u64..5u64 { ids.push(side.child("files").child("f${i}")) }
-    }
-    let out: Vec<f32> = []
-    for id in ids {
-        let r = tb_rect(w, id)
-        out.push(r.x); out.push(r.y); out.push(r.w); out.push(r.h)
-    }
-    // Mentions row: only size and x (y depends on the note's per-theme block heights).
-    for id in [doc.child("ment").child("m0"), doc.child("ment").child("m0").child("n"), doc.child("ment").child("m0").child("sn")] {
-        if w.slab.shown.find(id) is .Some(_) {
-            let r = tb_rect(w, id)
-            out.push(r.x); out.push(r.w); out.push(r.h)
-        }
-    }
-    out
-}
-
-test "TH chrome geometry is identical in both themes: top bar, path, sidebar rows, search row, status texts" {
-    provide { std.sys.MemFs, std.sys.Clock.Live } {
-        for search in [false, true] {
-            let a: Vec<f32> = chrome_rects(0u8, search)
-            let c: Vec<f32> = chrome_rects(1u8, search)
-            assert a.len() > 40u64 && a.len() == c.len()
-            for i in 0u64..a.len() { assert a[i] == c[i] }
         }
     }
 }

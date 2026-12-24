@@ -2,18 +2,21 @@ namespace app
 
 pub enum Msg {
     Activate(u64)
+    Click(u64, u64)
     Line(u64, ui.FieldChange)
     Enter(u64)
     Back(u64)
     LineUp(u64)
     LineDown(u64)
+    SegLeft(u64)
+    SegRight(u64)
+    Del(u64)
     EscEdit
     Filter(str)
     Open(str)
     Save
     Undo
     Redo
-    SplitFocus
     NewToggle
     NewName(str)
     NewCreate
@@ -40,8 +43,6 @@ pub enum Msg {
     SearchClose
     Search(str)
     OpenHit(str, u64)
-    ToggleTheme
-    ThemeSwap
     Noop
 }
 
@@ -72,10 +73,14 @@ pub struct State {
     act: bool
     act_ix: u64
     orig: str
+    pre: str
+    post: str
     eol: str
     eols: Vec<str>
     quit: bool
     lines: Vec<ui.TextField>
+    sl: Vec<u64>
+    vw: f32
     has_want: bool
     want: u64
     foc: u64
@@ -105,9 +110,7 @@ pub struct State {
     query: str
     hits: Vec<core.Hit>
     words: u64
-    theme: u8
-    fade: u8
-    fade_req: u8
+    px: f32
 }
 
 pub fn page_blocks() -> u64 { 150u64 }
@@ -116,10 +119,10 @@ pub fn State.new() -> State {
     State {
         files: [], open: [], filter: "", cur: "", tree_sel: "", note: core.Note.new(""), has_note: false, rl: [], snap: "", sig: [], shown: page_blocks(),
         status: "", fatal: "", new_open: false, side_open: true, new_name: "", new_err: "", pend: .None, pend_path: "",
-        act: false, act_ix: 0u64, orig: "", eol: "\n", eols: [], quit: false, lines: [], has_want: false, want: 0u64, foc: 0u64, fin: false, field_focus: false,
+        act: false, act_ix: 0u64, orig: "", pre: "", post: "", eol: "\n", eols: [], quit: false, lines: [], sl: [], vw: 1180.0, has_want: false, want: 0u64, foc: 0u64, fin: false, field_focus: false,
         load_ns: 0u64, has_load: false, frames: [], fdur_ns: 0u64, now_ns: 0u64,
         hist: [], hix: 0u64, pend_hix: 0u64, pend_hit: false, pend_off: 0u64, foc_req: 0u8, out: [], last_err: "",
-        ix: core.build_index([]), has_ix: false, mentions: [], searching: false, problems: false, lint: [], lint_memo: core.LintMemo.new(), lint_stale: false, query: "", hits: [], words: 0u64, theme: 0u8, fade: 0u8, fade_req: 0u8,
+        ix: core.build_index([]), has_ix: false, mentions: [], searching: false, problems: false, lint: [], lint_memo: core.LintMemo.new(), lint_stale: false, query: "", hits: [], words: 0u64, px: 0.0,
     }
 }
 
@@ -156,7 +159,7 @@ priv fn spans_of(n: core.Note) -> Vec<core.BlockSpan> {
 /// Full render of every block; also refreshes the snapshot the incremental path diffs against.
 pub fn State.rebuild(mut s: State) {
     if s.has_note {
-        s.rl = render_note(s.note, s.files.clone())
+        s.rl = render_note_in(s.note, s.files.clone(), s.cur.clone())
         let tv: view str = s.note.text_view()
         s.snap = tv.to_owned()
         s.sig = spans_of(s.note)
@@ -214,7 +217,7 @@ pub fn State.rerender(mut s: State) {
     while hi < s.rl.len() && s.rl[hi].block < oc - b { hi = hi + 1u64 }
     let files: Vec<str> = s.files.clone()
     let mid: Vec<RLine> = []
-    for i in a..nc - b { render_one(s.note, i, files.clone(), mut mid) }
+    for i in a..nc - b { render_one_in(s.note, i, files.clone(), s.cur.clone(), mut mid) }
     if nc == oc && mid.len() == hi - lo {
         for k in 0u64..mid.len() { let _ = try std.Vec.replace(mut s.rl, lo + k, move mid[k].clone()) }
         s.snap = nt.to_owned()
@@ -254,10 +257,151 @@ pub fn visible_files(s: State) -> Vec<u64> {
 /// Editor lines joined with the block's original line ending.
 pub fn State.edit_text(s: State) -> str {
     let out: str = ""
-    for j in 0u64..s.lines.len() {
-        out.push(s.lines[j].value.clone())
-        if j + 1u64 < s.lines.len() { out.push(s.eols[j].clone()) }
+    for l in 0u64..s.eols.len() {
+        out.push(s.src(l))
+        if l + 1u64 < s.eols.len() { out.push(s.eols[l].clone()) }
     }
+    out
+}
+
+/// Soft-wrapped editing (D18): each source line of the mounted block is shown as one stock field per visual row.
+/// `lines` holds those row fields, `sl[j]` is the source line row `j` belongs to, and `eols` has one entry per source line.
+/// The source line is the plain concatenation of its rows (a break keeps its spaces at the end of the row before it).
+pub fn State.seg_lo(s: State, l: u64) -> u64 {
+    for j in 0u64..s.sl.len() { if s.sl[j] == l { return j } }
+    s.sl.len()
+}
+
+pub fn State.seg_hi(s: State, l: u64) -> u64 {
+    let j: u64 = s.seg_lo(l)
+    while j < s.sl.len() && s.sl[j] == l { j = j + 1u64 }
+    j
+}
+
+/// Source line `l` rebuilt from its rows.
+pub fn State.src(s: State, l: u64) -> str {
+    let out: str = ""
+    for j in 0u64..s.lines.len() { if s.sl[j] == l { out.push(s.lines[j].value.clone()) } }
+    out
+}
+
+/// Byte offset of row `j` inside its source line.
+pub fn State.seg_start(s: State, j: u64) -> u64 {
+    let k: u64 = j
+    while k > 0u64 && s.sl[k - 1u64] == s.sl[j] { k = k - 1u64 }
+    let at: u64 = 0u64
+    while k < j { at = at + s.lines[k].value.len(); k = k + 1u64 }
+    at
+}
+
+/// True for a list line whose marker carries a task box (`- [ ] `, `1. [x] `).
+pub fn task_line(l: str) -> bool {
+    let m: u64 = marker_len(l.clone())
+    m >= 6u64 && l.byte(m - 1u64) == ' ' && l.byte(m - 2u64) == ']' && l.byte(m - 4u64) == '['
+}
+
+/// Text origin of a wrapped source line's rows after the first (px): the same marker indent the reading view uses.
+pub fn State.seg_indent(s: State, l: u64) -> f32 {
+    let .Some(sp) = s.note.span(s.act_ix) else { return 0.0 }
+    match sp.kind {
+        .Quote => kind_indent(LK.Quote)
+        // Measured text origin of rendered rows (the `[ ]` marker is narrower than 3 advances: 33.8px; the bullet is 8 + 1 advance).
+        .List => if task_line(s.src(l)) { 33.8 } else { kind_indent(LK.Bullet) }
+        _ => 0.0
+    }
+}
+
+/// Column budget of a source line at the reading view's wrap width; 0 means do not wrap (code, frontmatter, raw).
+pub fn State.edit_cols(s: State, line: str) -> u64 {
+    let .Some(sp) = s.note.span(s.act_ix) else { return 0u64 }
+    match sp.kind {
+        .Paragraph => note_cols(s.vw, s.side_open, 0.0)
+        .Quote => note_cols(s.vw, s.side_open, kind_indent(LK.Quote))
+        .List => note_cols(s.vw, s.side_open, if task_line(line) { kind_indent(LK.Task) } else { kind_indent(LK.Bullet) })
+        .Heading => note_cols_adv(s.vw, s.side_open, 0.0, h_sz(sp.level) * 0.6)
+        _ => 0u64
+    }
+}
+
+priv fn has_at(t: str, at: u64, p: str) -> bool {
+    if at + p.len() > t.len() { return false }
+    for k in 0u64..p.len() { if t.byte(at + k) != p.byte(k) { return false } }
+    true
+}
+
+/// Lossless split of a source line into rows. The text after the `ml`-byte marker is wrapped with `wrap_text` at `cols`;
+/// the marker stays on row 0 and the spaces at a break stay at the end of the row before it. The rows always concatenate
+/// back to `l` (if the wrapper's pieces cannot be matched against the source the line stays one row).
+pub fn split_segs(l: str, ml: u64, cols: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if cols == 0u64 || ml > l.len() { out.push(l.clone()); return out }
+    let rv: view str = l[ml..l.len()]
+    let rest: str = rv.to_owned()
+    if cell_width(rest.clone()) <= cols { out.push(l.clone()); return out }
+    let pieces: Vec<str> = wrap_text(rest.clone(), cols)
+    let at: u64 = 0u64
+    let bad: bool = false
+    for k in 0u64..pieces.len() {
+        let p: str = pieces[k].clone()
+        let last: bool = k + 1u64 == pieces.len()
+        if last && p.len() == 0u64 && at >= rest.len() { break }
+        let p0: u64 = at
+        while p0 < rest.len() && rest.byte(p0) == ' ' && !(p.len() > 0u64 && p.byte(0u64) == ' ') { p0 = p0 + 1u64 }
+        if !has_at(rest.clone(), p0, p.clone()) { bad = true; break }
+        let end: u64 = p0 + p.len()
+        if last { end = rest.len() } else { while end < rest.len() && rest.byte(end) == ' ' { end = end + 1u64 } }
+        let sv: view str = rest[at..end]
+        if k == 0u64 {
+            let mv: view str = l[0u64..ml]
+            out.push("${mv.to_owned()}${sv.to_owned()}")
+        } else { out.push(sv.to_owned()) }
+        at = end
+    }
+    if bad || at < rest.len() || out.len() == 0u64 {
+        let one: Vec<str> = []
+        one.push(l.clone())
+        return one
+    }
+    out
+}
+
+/// Row `k` and the column inside it for byte `abs` of a source line split into `segs`.
+/// At a break the caret belongs to the start of the later row.
+pub fn seg_at(segs: Vec<str>, abs: u64) -> (u64, u64) {
+    let at: u64 = 0u64
+    for k in 0u64..segs.len() {
+        let e: u64 = at + segs[k].len()
+        if abs < e || k + 1u64 == segs.len() {
+            let c: u64 = if abs > at { abs - at } else { 0u64 }
+            return (k, if c > segs[k].len() { segs[k].len() } else { c })
+        }
+        at = e
+    }
+    (0u64, 0u64)
+}
+
+priv fn State.segs_of(s: State, line: str) -> Vec<str> {
+    let ml: u64 = if s.note.span(s.act_ix) is .Some(sp) && sp.kind != core.BlockKind.Paragraph { marker_len(line.clone()) } else { 0u64 }
+    split_segs(line.clone(), ml, s.edit_cols(line.clone()))
+}
+
+/// Lay the source lines `vals` out as row fields.
+priv fn State.layout(mut s: State, vals: Vec<str>) {
+    let fl: Vec<ui.TextField> = []
+    let sl: Vec<u64> = []
+    for l in 0u64..vals.len() {
+        for seg in s.segs_of(vals[l].clone()) {
+            fl.push(ui.TextField { value: seg.clone() })
+            sl.push(l)
+        }
+    }
+    s.lines = fl
+    s.sl = sl
+}
+
+priv fn State.src_lines(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in 0u64..s.eols.len() { out.push(s.src(l)) }
     out
 }
 
@@ -265,12 +409,6 @@ pub fn State.edit_text(s: State) -> str {
 pub fn State.edit_dirty(s: State) -> bool { s.act && s.edit_text() != s.orig }
 
 pub fn State.dirty(s: State) -> bool { s.has_note && (s.note.is_dirty() || s.edit_dirty()) }
-
-priv fn lines_from(vals: Vec<str>) -> Vec<ui.TextField> {
-    let out: Vec<ui.TextField> = []
-    for v in vals { out.push(ui.TextField { value: v.clone() }) }
-    out
-}
 
 priv fn State.values(s: State) -> Vec<str> {
     let out: Vec<str> = []
@@ -286,14 +424,17 @@ pub fn State.commit_edit(mut s: State) {
 /// Like `commit_edit` but leaves re-render and re-index to the caller. True when the text changed.
 priv fn State.commit_quiet(mut s: State) -> bool {
     if !s.act { return false }
-    let body: str = s.edit_text()
-    let changed: bool = body != s.orig
-    if changed { let _ = s.note.edit_active_body(body) }
+    let mid: str = s.edit_text()
+    let changed: bool = mid != s.orig
+    if changed { let _ = s.note.edit_active_body("${s.pre}${mid}${s.post}") }
     s.note.deactivate_block()
     s.act = false
     s.lines = []
+    s.sl = []
     s.eols = []
     s.orig = ""
+    s.pre = ""
+    s.post = ""
     s.has_want = false
     changed
 }
@@ -301,8 +442,11 @@ priv fn State.commit_quiet(mut s: State) -> bool {
 priv fn State.reset_edit(mut s: State) {
     s.act = false
     s.lines = []
+    s.sl = []
     s.eols = []
     s.orig = ""
+    s.pre = ""
+    s.post = ""
     s.has_want = false
 }
 
@@ -326,7 +470,20 @@ pub fn State.activate(mut s: State, i: u64) {
     let .Some(bs) = s.note.span(b) else { return }
     let tv: view str = s.note.text_view()
     let bv: view str = tv[bs.start..bs.body_end]
-    let body: str = bv.to_owned()
+    let full: str = bv.to_owned()
+    // Leading and trailing blank lines stay out of the editable lines (so the first text line does not shift down)
+    // and are re-attached byte-exact on commit. An all-blank body is edited as is.
+    let a: u64 = 0u64
+    let e: u64 = full.len()
+    while a < e && (full.byte(a) == '\n' || full.byte(a) == '\r') { a = a + 1u64 }
+    while e > a && (full.byte(e - 1u64) == '\n' || full.byte(e - 1u64) == '\r') { e = e - 1u64 }
+    if a == e { a = 0u64; e = full.len() }
+    let prev: view str = full[0u64..a]
+    let postv: view str = full[e..full.len()]
+    let midv: view str = full[a..e]
+    let body: str = midv.to_owned()
+    s.pre = prev.to_owned()
+    s.post = postv.to_owned()
     let vals: Vec<str> = []
     let eols: Vec<str> = []
     s.eol = "\n"
@@ -349,10 +506,10 @@ pub fn State.activate(mut s: State, i: u64) {
         }
     }
     s.eols = eols
-    s.lines = lines_from(vals)
+    s.act_ix = b
+    s.layout(vals)
     s.orig = body
     s.act = true
-    s.act_ix = b
     s.has_want = true
     s.want = 0u64
     s.foc = 0u64
@@ -364,71 +521,385 @@ pub fn State.activate(mut s: State, i: u64) {
 /// True while the scene's focused node is a text field with a live caret (filter, search, New, editor lines).
 /// Called before each draw and each update, so the tree keys are only bound when no field owns the keyboard.
 pub fn sync_focus(mut s: State, w: ui.Scene<Msg>) {
+    if (w.draft.vw - s.vw).abs() > 0.5 && w.draft.vw > 0.0 { s.vw = w.draft.vw; s.relayout() }
     s.field_focus = false
     if w.eph.caret is .Some(c) { if c.field == w.eph.focus { s.field_focus = true } }
 }
 
-pub fn sync_live(mut s: State, w: ui.Scene<Msg>) {
-    sync_focus(mut s, w)
+/// Put a live (anchor, head) onto the row field whose id is `field`.
+pub fn apply_live(mut s: State, field: ui.Id, anchor: u64, head: u64) {
     if !s.act { return }
     for j in 0u64..s.lines.len() {
-        let id = line_id(j)
-        if w.eph.selection is .Some(sel) {
-            if sel.field == id { s.lines[j].select(sel.anchor.to_u64(), sel.head.to_u64()); return }
+        if line_id(j) == field { s.lines[j].select(anchor, head); return }
+    }
+}
+
+priv fn copy_live(mut s: State, w: ui.Scene<Msg>) {
+    if w.eph.selection is .Some(sel) { apply_live(mut s, sel.field, sel.anchor.to_u64(), sel.head.to_u64()); return }
+    if w.eph.caret is .Some(c) { apply_live(mut s, c.field, c.at.to_u64(), c.at.to_u64()) }
+}
+
+pub fn sync_live(mut s: State, w: ui.Scene<Msg>) {
+    sync_focus(mut s, w)
+    s.px = w.eph.pointer_x
+    copy_live(mut s, w)
+}
+
+/// Bytes of Markdown syntax at the start of a source line: indent, `>` quotes, a heading `#`s, a list bullet or number, a task box.
+pub fn marker_len(l: str) -> u64 {
+    let n: u64 = l.len()
+    let at: u64 = 0u64
+    while at < n && l.byte(at) == ' ' { at = at + 1u64 }
+    while at < n && l.byte(at) == '>' {
+        at = at + 1u64
+        while at < n && l.byte(at) == ' ' { at = at + 1u64 }
+    }
+    let h: u64 = at
+    while h < n && l.byte(h) == '#' { h = h + 1u64 }
+    if h > at && h - at <= 6u64 && h < n && l.byte(h) == ' ' { return h + 1u64 }
+    let list: bool = false
+    if at + 1u64 < n && (l.byte(at) == '-' || l.byte(at) == '*' || l.byte(at) == '+') && l.byte(at + 1u64) == ' ' {
+        at = at + 2u64
+        list = true
+    } else {
+        let d: u64 = at
+        while d < n && l.byte(d) >= '0' && l.byte(d) <= '9' { d = d + 1u64 }
+        if d > at && d + 1u64 < n && (l.byte(d) == '.' || l.byte(d) == ')') && l.byte(d + 1u64) == ' ' {
+            at = d + 2u64
+            list = true
         }
-        if w.eph.caret is .Some(c) {
-            if c.field == id { s.lines[j].select(c.at.to_u64(), c.at.to_u64()); return }
+    }
+    if list {
+        while at < n && l.byte(at) == ' ' { at = at + 1u64 }
+        if at + 3u64 < n && l.byte(at) == '[' && l.byte(at + 2u64) == ']' && l.byte(at + 3u64) == ' ' && (l.byte(at + 1u64) == ' ' || l.byte(at + 1u64) == 'x' || l.byte(at + 1u64) == 'X') {
+            at = at + 4u64
+        }
+    }
+    at
+}
+
+/// Text origin x offset of a rendered kind inside the note column (marker or quote bar plus gap), px.
+pub fn kind_indent(k: LK) -> f32 {
+    match k {
+        .Bullet => 8.0 + note_adv()
+        .Task => 8.0 + 3.0 * note_adv()
+        .Quote => 13.0
+        _ => 0.0
+    }
+}
+
+/// Byte offset reached from `from` in `text` after `cells` terminal cells.
+priv fn advance_cells(text: str, from: u64, cells: u64) -> u64 {
+    let at: u64 = if from > text.len() { text.len() } else { from }
+    let c: u64 = 0u64
+    while at < text.len() && c < cells {
+        let d = std.text.decode_char(text.clone(), at)
+        c = c + char_cells(d.c)
+        at = at + d.len
+    }
+    at
+}
+
+priv fn State.put_caret(mut s: State, j: u64, col: u64) {
+    if j >= s.lines.len() { return }
+    let v: str = s.lines[j].value.clone()
+    let c: u64 = v.floor_char_boundary(if col > v.len() { v.len() } else { col })
+    s.lines[j].select(c, c)
+    s.has_want = true
+    s.want = j
+    s.foc = j
+    s.fin = false
+}
+
+/// Caret at byte `abs` of source line `l` (the row under it gets focus).
+priv fn State.put_abs(mut s: State, l: u64, abs: u64) {
+    if l >= s.eols.len() { return }
+    let lo: u64 = s.seg_lo(l)
+    let hi: u64 = s.seg_hi(l)
+    let segs: Vec<str> = []
+    for j in lo..hi { segs.push(s.lines[j].value.clone()) }
+    let (k, col) = seg_at(segs, abs)
+    s.put_caret(lo + k, col)
+}
+
+/// A click on rendered line `ri` (display line starting `off` bytes into its text): mount its block, put the caret
+/// on the matching source line, and at the column under the pointer (`px`, from the live scene).
+pub fn State.click_at(mut s: State, ri: u64, off: u64) {
+    if ri >= s.rl.len() { return }
+    let ln: RLine = s.rl[ri].clone()
+    let lo: u64 = ri
+    while lo > 0u64 && s.rl[lo - 1u64].block == ln.block { lo = lo - 1u64 }
+    let hi: u64 = ri + 1u64
+    while hi < s.rl.len() && s.rl[hi].block == ln.block { hi = hi + 1u64 }
+    let adv: f32 = if ln.kind is .Heading { h_sz(ln.level) * 0.6 } else { note_adv() }
+    let org: f32 = body_x(s.side_open) + 4.0 + kind_indent(ln.kind)
+    let cells: u64 = if s.px > org { ((s.px - org) / adv).to_u64() } else { 0u64 }
+    let inl: u64 = advance_cells(ln.text.clone(), off, cells)
+    let before: u64 = 0u64
+    let total: u64 = 0u64
+    for k in lo..hi {
+        if k < ri { before = before + s.rl[k].text.len() }
+        total = total + s.rl[k].text.len()
+    }
+    let nl: u64 = 0u64
+    for q in 0u64..off { if q < ln.text.len() && ln.text.byte(q) == '\n' { nl = nl + 1u64 } }
+    s.activate(ln.block)
+    if !s.act { return }
+    let n: u64 = s.eols.len()
+    if n == 0u64 { return }
+    match ln.kind {
+        .Heading => { s.put_abs(0u64, marker_len(s.src(0u64)) + inl) }
+        .Code => {
+            let l0: str = s.src(0u64)
+            let fenced: bool = l0.starts_with("```") || l0.starts_with("~~~")
+            let j: u64 = nl + if fenced { 1u64 } else { 0u64 }
+            let ls: u64 = 0u64
+            for q in 0u64..off { if q < ln.text.len() && ln.text.byte(q) == '\n' { ls = q + 1u64 } }
+            s.put_abs(if j >= n { n - 1u64 } else { j }, inl - ls)
+        }
+        .Raw => {
+            let ls: u64 = 0u64
+            for q in 0u64..off { if q < ln.text.len() && ln.text.byte(q) == '\n' { ls = q + 1u64 } }
+            s.put_abs(if nl >= n { n - 1u64 } else { nl }, inl - ls)
+        }
+        .Front => { s.put_abs(if ri - lo + 1u64 >= n { n - 1u64 } else { ri - lo + 1u64 }, 0u64) }
+        .Table => {
+            let m: u64 = ri - lo
+            let j: u64 = if m == 0u64 { 0u64 } else { m + 1u64 }
+            s.put_abs(if j >= n { n - 1u64 } else { j }, 0u64)
+        }
+        .Rule => { s.put_abs(0u64, 0u64) }
+        _ => {
+            let ne: Vec<u64> = []
+            let tot: u64 = 0u64
+            for j in 0u64..n {
+                let lv: str = s.src(j)
+                let ml: u64 = marker_len(lv.clone())
+                if lv.len() > ml { ne.push(j); tot = tot + (lv.len() - ml) }
+            }
+            if ne.len() == 0u64 { s.put_abs(0u64, 0u64); return }
+            if ne.len() == hi - lo {
+                let j: u64 = ne[ri - lo]
+                s.put_abs(j, marker_len(s.src(j)) + inl)
+                return
+            }
+            let target: u64 = if total == 0u64 { 0u64 } else { (before + inl) * tot / total }
+            let cum: u64 = 0u64
+            for q in 0u64..ne.len() {
+                let j: u64 = ne[q]
+                let lv: str = s.src(j)
+                let ml: u64 = marker_len(lv.clone())
+                let c: u64 = lv.len() - ml
+                if target < cum + c || q + 1u64 == ne.len() {
+                    s.put_abs(j, ml + (if target > cum { target - cum } else { 0u64 }))
+                    return
+                }
+                cum = cum + c
+            }
         }
     }
 }
 
+/// Up or Down from line `j` of the mounted block. Inside the block it moves to the neighbouring line; off its first or
+/// last line it commits the block (one undo step) and mounts the previous or next one. The caret column is kept (clamped).
+/// At the first or last block of the note nothing happens.
+priv fn State.step_line(mut s: State, j: u64, down: bool) {
+    if !s.act || j >= s.lines.len() { return }
+    let col: u64 = s.lines[j].selection.caret
+    if down && j + 1u64 < s.lines.len() { s.put_caret(j + 1u64, col); return }
+    if !down && j > 0u64 { s.put_caret(j - 1u64, col); return }
+    let cur: u64 = s.act_ix
+    if down && cur + 1u64 >= s.note.block_count() { return }
+    if !down && cur == 0u64 { return }
+    s.activate(if down { cur + 1u64 } else { cur - 1u64 })
+    if !s.act || s.lines.len() == 0u64 { return }
+    s.put_caret(if down { 0u64 } else { s.lines.len() - 1u64 }, col)
+}
+
+/// Return: split source line of row `j` at the caret (a real newline).
 priv fn State.split_line(mut s: State, j: u64) {
     if j >= s.lines.len() { return }
-    let v: str = s.lines[j].value.clone()
-    let c: u64 = s.lines[j].selection.caret
+    let l: u64 = s.sl[j]
+    let v: str = s.src(l)
+    let c: u64 = s.seg_start(j) + s.lines[j].selection.caret
     if c > v.len() { c = v.len() }
     let lv: view str = v[0u64..c]
     let rv: view str = v[c..v.len()]
     let out: Vec<str> = []
     let oe: Vec<str> = []
-    let own: str = s.eols[j].clone()
-    let left: str = if own.len() > 0u64 { own.clone() } else if j > 0u64 { s.eols[j - 1u64].clone() } else { s.eol.clone() }
-    for k in 0u64..s.lines.len() {
-        if k == j {
+    let own: str = s.eols[l].clone()
+    let left: str = if own.len() > 0u64 { own.clone() } else if l > 0u64 { s.eols[l - 1u64].clone() } else { s.eol.clone() }
+    for k in 0u64..s.eols.len() {
+        if k == l {
             out.push(lv.to_owned()); oe.push(left.clone())
             out.push(rv.to_owned()); oe.push(own.clone())
         } else {
-            out.push(s.lines[k].value.clone()); oe.push(s.eols[k].clone())
+            out.push(s.src(k)); oe.push(s.eols[k].clone())
         }
     }
     s.eols = oe
-    s.lines = lines_from(out)
-    s.lines[j + 1u64].select(0u64, 0u64)
-    s.has_want = true
-    s.want = j + 1u64
-    s.foc = j + 1u64
+    s.layout(out)
+    s.put_abs(l + 1u64, 0u64)
 }
 
+/// Backspace at column 0 of row `j`. A continuation row deletes the byte before it in the same source line (joining across
+/// the wrap); the first row of a source line joins it onto the previous source line.
 priv fn State.join_prev(mut s: State, j: u64) {
     if j == 0u64 || j >= s.lines.len() { return }
-    let plen: u64 = s.lines[j - 1u64].value.len()
+    let l: u64 = s.sl[j]
+    if s.sl[j - 1u64] == l {
+        let abs: u64 = s.seg_start(j)
+        let text: str = s.src(l)
+        let p: u64 = text.floor_char_boundary(abs - 1u64)
+        let a: view str = text[0u64..p]
+        let b: view str = text[abs..text.len()]
+        s.reflow(l, "${a.to_owned()}${b.to_owned()}", p, s.lines.len())
+        return
+    }
+    let plen: u64 = s.src(l - 1u64).len()
     let out: Vec<str> = []
     let oe: Vec<str> = []
-    for k in 0u64..s.lines.len() {
-        if k == j { continue }
-        if k == j - 1u64 {
-            out.push("${s.lines[k].value}${s.lines[j].value}")
-            oe.push(s.eols[j].clone())
+    for k in 0u64..s.eols.len() {
+        if k == l { continue }
+        if k == l - 1u64 {
+            out.push("${s.src(k)}${s.src(l)}")
+            oe.push(s.eols[l].clone())
         } else {
-            out.push(s.lines[k].value.clone()); oe.push(s.eols[k].clone())
+            out.push(s.src(k)); oe.push(s.eols[k].clone())
         }
     }
     s.eols = oe
-    s.lines = lines_from(out)
-    s.lines[j - 1u64].select(plen, plen)
-    s.has_want = true
-    s.want = j - 1u64
-    s.foc = j - 1u64
+    s.layout(out)
+    s.put_abs(l - 1u64, plen)
+}
+
+/// Delete at the end of a row that has a continuation row: remove the byte after it in the same source line.
+priv fn State.del_next(mut s: State, j: u64) {
+    if j + 1u64 >= s.lines.len() || s.sl[j + 1u64] != s.sl[j] { return }
+    let l: u64 = s.sl[j]
+    let abs: u64 = s.seg_start(j + 1u64)
+    let text: str = s.src(l)
+    let d = std.text.decode_char(text.clone(), abs)
+    let a: view str = text[0u64..abs]
+    let b: view str = text[abs + d.len..text.len()]
+    s.reflow(l, "${a.to_owned()}${b.to_owned()}", abs, s.lines.len())
+}
+
+/// The row's selection as (low, high) byte columns.
+priv fn State.sel_of(s: State, j: u64) -> (u64, u64) {
+    let n: u64 = s.lines[j].value.len()
+    let a: u64 = s.lines[j].selection.anchor
+    let c: u64 = s.lines[j].selection.caret
+    if a > n { a = n }
+    if c > n { c = n }
+    if a < c { (a, c) } else { (c, a) }
+}
+
+/// Remove bytes `lo..hi` of row `j` from its source line; the caret lands at `lo`.
+priv fn State.cut(mut s: State, j: u64, lo: u64, hi: u64) {
+    let l: u64 = s.sl[j]
+    let base: u64 = s.seg_start(j)
+    let text: str = s.src(l)
+    let a: view str = text[0u64..base + lo]
+    let b: view str = text[base + hi..text.len()]
+    s.reflow(l, "${a.to_owned()}${b.to_owned()}", base + lo, s.lines.len())
+}
+
+/// Backspace, decided from the live state (the key is bound on every row so it does not depend on a stale draw).
+priv fn State.key_back(mut s: State, j: u64) {
+    if j >= s.lines.len() { return }
+    let (a, b) = s.sel_of(j)
+    if a != b { s.cut(j, a, b); return }
+    if a > 0u64 { s.cut(j, s.lines[j].value.floor_char_boundary(a - 1u64), a); return }
+    s.join_prev(j)
+}
+
+priv fn State.key_del(mut s: State, j: u64) {
+    if j >= s.lines.len() { return }
+    let (a, b) = s.sel_of(j)
+    if a != b { s.cut(j, a, b); return }
+    let v: str = s.lines[j].value.clone()
+    if a < v.len() { let d = std.text.decode_char(v.clone(), a); s.cut(j, a, a + d.len); return }
+    s.del_next(j)
+}
+
+priv fn State.key_left(mut s: State, j: u64) {
+    if j >= s.lines.len() { return }
+    let (a, b) = s.sel_of(j)
+    if a != b { s.put_caret(j, a); return }
+    if a > 0u64 { s.put_caret(j, s.lines[j].value.floor_char_boundary(a - 1u64)); return }
+    s.seg_left(j)
+}
+
+priv fn State.key_right(mut s: State, j: u64) {
+    if j >= s.lines.len() { return }
+    let (a, b) = s.sel_of(j)
+    if a != b { s.put_caret(j, b); return }
+    let v: str = s.lines[j].value.clone()
+    if a < v.len() { let d = std.text.decode_char(v.clone(), a); s.put_caret(j, a + d.len); return }
+    s.seg_right(j)
+}
+
+/// Left at column 0 of a continuation row: one character left, on the row above.
+priv fn State.seg_left(mut s: State, j: u64) {
+    if j == 0u64 || j >= s.lines.len() || s.sl[j - 1u64] != s.sl[j] { return }
+    let n: u64 = s.lines[j - 1u64].value.len()
+    if n == 0u64 { return }
+    let p: u64 = s.lines[j - 1u64].value.floor_char_boundary(n - 1u64)
+    s.put_caret(j - 1u64, p)
+}
+
+/// Right at the end of a row that has a continuation row: one character right, on the row below.
+priv fn State.seg_right(mut s: State, j: u64) {
+    if j + 1u64 >= s.lines.len() || s.sl[j + 1u64] != s.sl[j] { return }
+    let nv: str = s.lines[j + 1u64].value.clone()
+    if nv.len() == 0u64 { return }
+    let d = std.text.decode_char(nv.clone(), 0u64)
+    s.put_caret(j + 1u64, d.len)
+}
+
+/// Source line `l` is now `text` with the caret `abs` bytes in. Re-wrap it into rows and put the caret on the row under it.
+/// `j` is the row whose field was just edited (rows.len() when none): when nothing about the rows changed and the caret is
+/// already where the field left it, no focus request is made.
+priv fn State.reflow(mut s: State, l: u64, text: str, abs: u64, j: u64) {
+    let segs: Vec<str> = s.segs_of(text.clone())
+    let lo: u64 = s.seg_lo(l)
+    let hi: u64 = s.seg_hi(l)
+    let same: bool = hi - lo == segs.len()
+    if same { for k in 0u64..segs.len() { if s.lines[lo + k].value != segs[k] { same = false } } }
+    let (k, col) = seg_at(segs.clone(), abs)
+    if !same {
+        let fl: Vec<ui.TextField> = []
+        let sl: Vec<u64> = []
+        for q in 0u64..lo { fl.push(s.lines[q].clone()); sl.push(s.sl[q]) }
+        for q in 0u64..segs.len() { fl.push(ui.TextField { value: segs[q].clone() }); sl.push(l) }
+        for q in hi..s.lines.len() { fl.push(s.lines[q].clone()); sl.push(s.sl[q]) }
+        s.lines = fl
+        s.sl = sl
+    }
+    if same && lo + k == j && col == s.lines[j].selection.caret { return }
+    s.put_caret(lo + k, col)
+}
+
+/// After row `j`'s field took an edit: re-wrap its source line.
+priv fn State.after_edit(mut s: State, j: u64) {
+    let l: u64 = s.sl[j]
+    let abs: u64 = s.seg_start(j) + s.lines[j].selection.caret
+    s.reflow(l, s.src(l), abs, j)
+}
+
+/// The viewport width changed: re-wrap every source line at the new width (caret kept).
+priv fn State.relayout(mut s: State) {
+    if !s.act || s.lines.len() == 0u64 { return }
+    let f: u64 = if s.foc < s.lines.len() { s.foc } else { 0u64 }
+    let l: u64 = s.sl[f]
+    let abs: u64 = s.seg_start(f) + s.lines[f].selection.caret
+    let before: Vec<str> = s.values()
+    s.layout(s.src_lines())
+    let after: Vec<str> = s.values()
+    let same: bool = before.len() == after.len()
+    if same { for k in 0u64..after.len() { if before[k] != after[k] { same = false } } }
+    if !same { s.put_abs(l, abs) }
 }
 
 /// Backlinks of the open note, minus its own self-links (cached; the index is not touched per frame).
@@ -486,6 +957,7 @@ pub fn init_state() -> State needs { std.sys.Fs } {
         return s
     }
     refresh_files(mut s)
+    for f in s.files { if f == "welcome.md" { s.tree_sel = f.clone() } }
     let r = try core.index_vault()
     if r.is_ok() { s.ix = r.ok() ?? core.build_index([]); s.has_ix = true; s.relint() }
     s
@@ -627,6 +1099,17 @@ priv fn nav_left(mut s: State, all: bool) {
     if up.len() > 0u64 { for i in 0u64..rows.len() { if rows[i].folder && rows[i].path == up { s.tree_sel = up.clone() } } }
 }
 
+/// Return: toggle a folder; open the note under the cursor (on the splash this is how welcome.md opens).
+priv fn tree_enter(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    let rows: Vec<TRow> = tree_rows(s)
+    let at: u64 = cursor_ix(s, rows)
+    if at >= rows.len() { return }
+    let r: TRow = rows[at].clone()
+    if r.folder {
+        if !filtering(s) { set_open(mut s, r.path.clone(), !r.open); s.tree_sel = r.path.clone() }
+    } else if !(s.has_note && s.cur == r.path) { request_open(mut s, r.path.clone()) }
+}
+
 /// Back (`fwd == false`) or forward through visited notes, without adding entries.
 pub fn hist_go(mut s: State, fwd: bool) needs { std.sys.Fs, std.sys.Clock } {
     if s.hist.len() == 0u64 { return }
@@ -729,11 +1212,15 @@ priv fn discard_and_run(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
 pub fn is_pure(m: Msg) -> bool {
     match m {
         .Activate(_) => true
+        .Click(_, _) => true
         .Line(_, _) => true
         .Enter(_) => true
         .Back(_) => true
         .LineUp(_) => true
         .LineDown(_) => true
+        .SegLeft(_) => true
+        .SegRight(_) => true
+        .Del(_) => true
         .EscEdit => true
         .Filter(_) => true
         .NewToggle => true
@@ -743,7 +1230,6 @@ pub fn is_pure(m: Msg) -> bool {
         .CloseReq => true
         .Undo => true
         .Redo => true
-        .SplitFocus => true
         .Toggle(_) => true
         .Missing(_) => true
         .Noop => true
@@ -751,12 +1237,9 @@ pub fn is_pure(m: Msg) -> bool {
         .BlurFilter => true
         .NewKey => true
         .ToggleSide => true
-        .ToggleTheme => true
-        .ThemeSwap => true
         .SearchToggle => true
         .ProblemsToggle => true
         .SearchClose => true
-        .TreeEnter => true
         .Search(_) => true
         _ => false
     }
@@ -765,12 +1248,15 @@ pub fn is_pure(m: Msg) -> bool {
 pub fn update_pure(mut s: State, move msg: Msg) {
     match move msg {
         .Activate(i) => { s.activate(i) }
-        .Line(j, change) => { if j < s.lines.len() { s.foc = j; s.fin = false; let _ = s.lines[j].apply_change(change) } }
+        .Click(i, off) => { s.click_at(i, off) }
+        .Line(j, change) => { if j < s.lines.len() { s.foc = j; s.fin = false; let _ = s.lines[j].apply_change(change); s.after_edit(j) } }
         .Enter(j) => { s.split_line(j) }
-        .SplitFocus => { if s.act { s.split_line(s.foc) } }
-        .Back(j) => { s.join_prev(j) }
-        .LineUp(j) => { if j > 0u64 && j < s.lines.len() { s.has_want = true; s.want = j - 1u64; s.foc = j - 1u64 } }
-        .LineDown(j) => { if j + 1u64 < s.lines.len() { s.has_want = true; s.want = j + 1u64; s.foc = j + 1u64 } }
+        .Back(j) => { s.key_back(j) }
+        .LineUp(j) => { s.step_line(j, false) }
+        .LineDown(j) => { s.step_line(j, true) }
+        .SegLeft(j) => { s.key_left(j) }
+        .SegRight(j) => { s.key_right(j) }
+        .Del(j) => { s.key_del(j) }
         .EscEdit => { s.commit_edit() }
         .Filter(t) => { s.filter = t; s.fin = true }
         .NewToggle => { s.new_open = !s.new_open; if s.new_open { s.side_open = true }; s.new_err = "" }
@@ -802,8 +1288,6 @@ pub fn update_pure(mut s: State, move msg: Msg) {
         .FocusFilter => { s.side_open = true; s.foc_req = 1u8; s.fin = true }
         .BlurFilter => { s.foc_req = 3u8; s.fin = false }
         .ToggleSide => { s.side_open = !s.side_open }
-        .ToggleTheme => { if s.fade == 0u8 { s.fade = 1u8; s.fade_req = 1u8 } }
-        .ThemeSwap => { s.theme = if s.theme == 0u8 { 1u8 } else { 0u8 }; s.fade = 0u8; s.fade_req = 0u8 }
         .SearchToggle => {
             if s.searching { s.searching = false; s.query = ""; s.hits = []; s.fin = false; s.foc_req = 3u8 } else { s.searching = true; s.problems = false; s.side_open = true; s.new_open = false; s.fin = true; s.foc_req = 4u8 }
         }
@@ -811,12 +1295,6 @@ pub fn update_pure(mut s: State, move msg: Msg) {
             if s.problems { s.problems = false } else { s.problems = true; s.relint_if_stale(); s.searching = false; s.query = ""; s.hits = []; s.side_open = true; s.new_open = false; s.fin = false; s.foc_req = 3u8 }
         }
         .SearchClose => { s.searching = false; s.query = ""; s.hits = []; s.fin = false; s.foc_req = 3u8 }
-        .TreeEnter => {
-            if s.field_focus { return }
-            let rows: Vec<TRow> = tree_rows(s)
-            let at: u64 = cursor_ix(s, rows)
-            if at < rows.len() && rows[at].folder && !filtering(s) { set_open(mut s, rows[at].path.clone(), !rows[at].open); s.tree_sel = rows[at].path.clone() }
-        }
         .Search(t) => { s.query = t; s.fin = true; s.run_search() }
         .NewKey => { s.side_open = true; s.new_open = true; s.new_err = ""; s.foc_req = 2u8 }
         .CloseReq => { if s.dirty() { s.pend = .Quit; s.pend_path = "" } else { s.quit = true } }
@@ -834,6 +1312,7 @@ pub fn update(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
             request_open(mut s, path.clone())
             if s.pend is .Open { s.pend_hit = true; s.pend_off = off } else if s.has_note && s.cur == path { s.reveal(off) }
         }
+        .TreeEnter => { if s.pend is .None && !s.field_focus { tree_enter(mut s) } }
         .NavPrev => { if s.pend is .None && !s.field_focus { nav_step(mut s, false) } }
         .NavNext => { if s.pend is .None && !s.field_focus { nav_step(mut s, true) } }
         .TreeLeft(all) => { if s.pend is .None && !s.field_focus { nav_left(mut s, all) } }

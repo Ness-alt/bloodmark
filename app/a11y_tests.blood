@@ -47,5 +47,5 @@ test "A11Y sidebar rows are named without glyphs or indent; folders expose expan
     s.open = ["rock_world/minerals"]
     let w2 = shot(s)
     assert w2.a11y.speak(side_id("f1")) == "button, rock_world"
-    assert w2.a11y.speak(ui.key("root").child("top").child("tb").child("side")) == "Sidebar, button, Toggle sidebar"
+    assert w2.a11y.speak(ui.key("root").child("top").child("tb").child("side")) == "button, Toggle sidebar"
 }

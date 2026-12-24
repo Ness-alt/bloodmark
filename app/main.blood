@@ -4,8 +4,8 @@ pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemStdio } {
         let st: State = init_state()
         let want: Option<str> = parse_open(std.os.args())
-        if parse_theme(std.os.args()) == "cinnabar" { st.theme = 1u8 }
         if want is .Some(rel) { cli_open(mut st, rel) }
+        if parse_edit(std.os.args()) is .Some(ix) && st.has_note { st.activate(ix) }
         flush_out(mut st)
         run_app(move st)
     }
@@ -17,10 +17,6 @@ priv fn run_app(move st: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let _ = r.font(face_brand(), "app/assets/Astloch-Bold.ttf", 3u8)
-    let _ = r.font(face_julia(), "app/assets/JuliaMetal-Regular.ttf", 0u8)
-    let _ = r.font(face_inter(), "app/assets/Inter-Regular.ttf", 0u8)
-    let _ = r.font(face_inter_semi(), "app/assets/Inter-SemiBold.ttf", 2u8)
-    let _ = r.font(face_inter_bold(), "app/assets/Inter-Bold.ttf", 3u8)
     let _ = r.font(face_omono(), "app/assets/OpenMono-Regular.ttf", 0u8)
     let _ = r.font(face_omono_semi(), "app/assets/OpenMono-SemiBold.ttf", 2u8)
     let _ = r.font(face_omono_bold(), "app/assets/OpenMono-Bold.ttf", 3u8)
@@ -79,7 +75,6 @@ priv fn run_app(move st: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys
                     if s.foc_req == 4u8 { sink.focus(search_id()) }
                     if s.foc_req == 3u8 { sink.focus(ui.Id.none()) }
                     s.foc_req = 0u8
-                    if s.fade_req == 1u8 { sink.after(std.time.millis(130i64), Msg.ThemeSwap); s.fade_req = 0u8 }
                     if s.quit { sink.quit() }
                     pump = r.end_on_any(slot, move sink)
                 }

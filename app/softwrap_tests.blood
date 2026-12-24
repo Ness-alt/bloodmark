@@ -1,0 +1,293 @@
+namespace app
+
+priv fn sw_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_pure(mut st, move mm)
+    if st.has_want {
+        c.focus(line_id(st.want))
+        st.has_want = false
+    }
+    c
+}
+
+priv fn sw_key(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, key: ui.KeyIn) {
+    sync_live(mut s, w)
+    w.input_with(mut s, ui.Input.Key { key, mods: ui.Mods {} }, draw, sw_on)
+    sync_live(mut s, w)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn sw_type(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, text: str) {
+    sync_live(mut s, w)
+    w.input_with(mut s, ui.Input.Commit { text: text.clone(), composed: false }, draw, sw_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn sw_focus(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, j: u64) {
+    w.input_with(mut s, ui.Input.Focus { id: line_id(j) }, draw, sw_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+/// Caret byte offset in the source line of the focused row.
+priv fn sw_abs(w: ui.Scene<Msg>, mut s: State) -> u64 {
+    sync_live(mut s, w)
+    s.seg_start(s.foc) + s.lines[s.foc].selection.caret
+}
+
+priv fn sw_state(src: str) -> State {
+    let s = State.new()
+    s.note = core.Note.new(src.clone())
+    s.has_note = true
+    s.cur = "t.md"
+    s.rebuild()
+    s
+}
+
+/// Block `b` of `src` mounted at 1180px wide, row 0 focused with the caret at the start.
+priv fn sw_open(src: str, b: u64) -> (State, ui.Scene<Msg>, ui.Window) {
+    let s = sw_state(src)
+    s.vw = 1180.0
+    update_pure(mut s, Msg.Activate(b))
+    s.has_want = false
+    let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    sw_focus(mut w, mut s, mut sh, 0u64)
+    sw_key(mut w, mut s, mut sh, .Home)
+    (s, w, sh)
+}
+
+priv const LONGP: str = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango"
+
+priv fn cat(v: Vec<str>) -> str {
+    let out: str = ""
+    for x in v { out.push(x.clone()) }
+    out
+}
+
+priv fn sub(t: str, a: u64, b: u64) -> str {
+    let v: view str = t[a..b]
+    v.to_owned()
+}
+
+test "SW a long source line is rows that concatenate back to the line" {
+    let segs = split_segs(LONGP.clone(), 0u64, 65u64)
+    assert segs.len() == 2u64
+    assert cat(segs.clone()) == LONGP
+    assert segs[0].byte(segs[0].len() - 1u64) == ' '
+    let one = split_segs("short", 0u64, 65u64)
+    assert one.len() == 1u64 && one[0] == "short"
+    let m = split_segs("- ${LONGP}", 2u64, 65u64)
+    assert m.len() == 2u64 && m[0].starts_with("- alpha")
+    assert cat(split_segs("a    b", 0u64, 3u64)) == "a    b"
+    assert cat(split_segs("   aaa bbb ccc", 0u64, 5u64)) == "   aaa bbb ccc"
+    assert cat(split_segs("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bb  ", 0u64, 7u64)) == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bb  "
+}
+
+test "SW typing past the wrap column flows to the next row, the caret follows, and the source stays one line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let src: str = "# H\n\nalpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike nove\n"
+        let (s, w, sh) = sw_open(src.clone(), 1u64)
+        assert s.lines.len() == 2u64
+        sw_key(mut w, mut s, mut sh, .End)
+        sw_key(mut w, mut s, mut sh, .Down)
+        sw_key(mut w, mut s, mut sh, .End)
+        let base: str = s.src(0u64)
+        for ch in ["m", "b", "e", "r", " ", "x"] { sw_type(mut w, mut s, mut sh, ch) }
+        assert s.eols.len() == 1u64
+        assert s.src(0u64) == "${base}mber x"
+        assert s.foc == s.lines.len() - 1u64 && w.eph.focus == line_id(s.foc)
+        assert sw_abs(w, mut s) == s.src(0u64).len()
+        sw_type(mut w, mut s, mut sh, "y")
+        assert s.src(0u64) == "${base}mber xy" && s.eols.len() == 1u64
+        for _k in 0u64..7u64 { sw_key(mut w, mut s, mut sh, .Backspace) }
+        assert s.src(0u64) == base && s.eols.len() == 1u64
+        assert sw_abs(w, mut s) == base.len()
+    }
+}
+
+test "SW a line that grows past the column becomes more rows without adding source lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sw_open("# H\n\nshort\n", 1u64)
+        assert s.lines.len() == 1u64
+        sw_key(mut w, mut s, mut sh, .End)
+        for _k in 0u64..70u64 { sw_type(mut w, mut s, mut sh, "a") }
+        assert s.eols.len() == 1u64 && s.src(0u64).len() == 75u64
+        assert s.lines.len() == 2u64
+        assert w.eph.focus == line_id(1u64) && sw_abs(w, mut s) == 75u64
+    }
+}
+
+test "SW Backspace at the start of a continuation row joins inside the source line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sw_open("# H\n\n${LONGP}\n", 1u64)
+        assert s.lines.len() == 2u64
+        let cut: u64 = s.lines[0u64].value.len()
+        sw_focus(mut w, mut s, mut sh, 1u64)
+        sw_key(mut w, mut s, mut sh, .Home)
+        sw_key(mut w, mut s, mut sh, .Backspace)
+        assert s.eols.len() == 1u64
+        assert s.src(0u64) == "${sub(LONGP.clone(), 0u64, cut - 1u64)}${sub(LONGP.clone(), cut, LONGP.len())}"
+        assert sw_abs(w, mut s) == cut - 1u64
+    }
+}
+
+test "SW Return mid-row splits the source line at the caret" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sw_open("# H\n\n${LONGP}\n", 1u64)
+        let cut: u64 = s.lines[0u64].value.len() + 4u64
+        sw_focus(mut w, mut s, mut sh, 1u64)
+        sw_key(mut w, mut s, mut sh, .Home)
+        for _k in 0u64..4u64 { sw_key(mut w, mut s, mut sh, .Right) }
+        sw_key(mut w, mut s, mut sh, .Enter)
+        assert s.eols.len() == 2u64
+        assert s.src(0u64) == sub(LONGP.clone(), 0u64, cut) && s.src(1u64) == sub(LONGP.clone(), cut, LONGP.len())
+        assert s.sl[s.foc] == 1u64 && sw_abs(w, mut s) == 0u64
+    }
+}
+
+test "SW arrows cross rows: Right at a row end, Left at a row start, Up and Down keep the column, Delete joins the wrap" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sw_open("# H\n\n${LONGP}\n", 1u64)
+        let cut: u64 = s.lines[0u64].value.len()
+        sw_key(mut w, mut s, mut sh, .End)
+        assert s.foc == 0u64 && sw_abs(w, mut s) == cut
+        sw_key(mut w, mut s, mut sh, .Right)
+        assert s.foc == 1u64 && sw_abs(w, mut s) == cut + 1u64 && w.eph.focus == line_id(1u64)
+        sw_key(mut w, mut s, mut sh, .Home)
+        sw_key(mut w, mut s, mut sh, .Left)
+        assert s.foc == 0u64 && sw_abs(w, mut s) == cut - 1u64
+        sw_key(mut w, mut s, mut sh, .Home)
+        for _k in 0u64..5u64 { sw_key(mut w, mut s, mut sh, .Right) }
+        sw_key(mut w, mut s, mut sh, .Down)
+        assert s.foc == 1u64 && s.lines[1u64].selection.caret == 5u64 && s.act_ix == 1u64
+        sw_key(mut w, mut s, mut sh, .Up)
+        assert s.foc == 0u64 && s.lines[0u64].selection.caret == 5u64
+        sw_key(mut w, mut s, mut sh, .End)
+        sw_key(mut w, mut s, mut sh, .Delete)
+        assert s.src(0u64) == "${sub(LONGP.clone(), 0u64, cut)}${sub(LONGP.clone(), cut + 1u64, LONGP.len())}" && s.eols.len() == 1u64 && sw_abs(w, mut s) == cut
+    }
+}
+
+test "SW every block mounts and commits byte-exactly with no undo step; typing then deleting the same text also round-trips" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let src: str = "# H\n\n${LONGP}\n\n- ${LONGP}\n- [ ] ${LONGP}\n\n> ${LONGP}\n> second\n\n## ${LONGP}\n\ntail  \n"
+        let s = sw_state(src.clone())
+        s.vw = 1180.0
+        for b in 0u64..s.note.block_count() {
+            update_pure(mut s, Msg.Activate(b))
+            assert s.edit_text() == s.orig
+            update_pure(mut s, Msg.EscEdit)
+            assert s.note.joined() == src && s.note.undo_depth() == 0u64
+        }
+        let (s2, w, sh) = sw_open(src.clone(), 1u64)
+        sw_key(mut w, mut s2, mut sh, .End)
+        sw_key(mut w, mut s2, mut sh, .Down)
+        sw_key(mut w, mut s2, mut sh, .End)
+        sw_type(mut w, mut s2, mut sh, "z")
+        sw_type(mut w, mut s2, mut sh, "z")
+        sw_key(mut w, mut s2, mut sh, .Backspace)
+        sw_key(mut w, mut s2, mut sh, .Backspace)
+        update_pure(mut s2, Msg.EscEdit)
+        assert s2.note.joined() == src
+    }
+}
+
+priv fn sw_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else { assert false; return ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+    w.slab.shown.laid[ix]
+}
+
+priv fn sw_near(a: f32, b: f32) -> bool { (a - b).abs() <= 1.0 }
+
+/// Rendered rows of block `b` (`path` under its `l<b>` node, then `w<k>`) against the editor's row fields. Same y for every row;
+/// same x for continuation rows; the first row starts at the item row's x (its marker prefix shift is accepted, D17); the next
+/// block does not move.
+priv fn sw_geo(src: str, b: u64, path: Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    let s = sw_state(src)
+    s.vw = 1180.0
+    let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let doc = ui.key("root").child("body").child("main").child("doc")
+    let base = doc.child("l${b}")
+    let item = sw_rect(w, base)
+    let nxt0 = sw_rect(w, doc.child("l${b + 1u64}"))
+    let host = base
+    for p in path { host = host.child(p.clone()) }
+    let rr: Vec<ui.Rect> = []
+    let k: u64 = 0u64
+    while w.slab.shown.find(host.child("w${k}")) is .Some(_) {
+        rr.push(sw_rect(w, host.child("w${k}")))
+        k = k + 1u64
+    }
+    assert rr.len() >= 2u64
+    ui.dispatch_with(mut w, mut s, Msg.Activate(b), draw, sw_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.lines.len() == rr.len()
+    for q in 0u64..rr.len() {
+        let f = sw_rect(w, line_id(q))
+        assert sw_near(f.y, rr[q].y)
+        if q == 0u64 { assert sw_near(f.x, item.x) } else { assert sw_near(f.x, rr[q].x) }
+    }
+    let nxt1 = sw_rect(w, doc.child("l${b + 1u64}"))
+    assert sw_near(nxt1.y, nxt0.y)
+}
+
+test "SW geometry: paragraph row fields sit on the rendered visual lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { sw_geo("# H\n\n${LONGP} ${LONGP}\n\ntail\n", 1u64, []) }
+}
+
+test "SW geometry: bullet row fields sit on the rendered visual lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { sw_geo("# H\n\n- ${LONGP} ${LONGP}\n\ntail\n", 1u64, ["t"]) }
+}
+
+test "SW geometry: task row fields sit on the rendered visual lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { sw_geo("# H\n\n- [ ] ${LONGP} ${LONGP}\n\ntail\n", 1u64, ["t"]) }
+}
+
+test "SW geometry: quote row fields sit on the rendered visual lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { sw_geo("# H\n\n> ${LONGP} ${LONGP}\n\ntail\n", 1u64, ["t"]) }
+}
+
+test "SW geometry: wrapping heading row fields sit on the rendered visual lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { sw_geo("# H\n\n## ${LONGP} ${LONGP}\n\ntail\n", 1u64, []) }
+}
+
+test "SW property: random typing and deleting on a long line, committed, equals the same edits on a plain string" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        for seed in 1u64..5u64 {
+            let (s, w, sh) = sw_open("# H\n\n${LONGP}\n", 1u64)
+            let m: str = LONGP.clone()
+            let c: u64 = 0u64
+            let x: u64 = seed * 7919u64
+            for _i in 0u64..120u64 {
+                x = (x * 1103515245u64 + 12345u64) % 2147483648u64
+                let r: u64 = (x / 65536u64) % 100u64
+                if r < 55u64 {
+                    let ch: str = sub("abcdefghij  ", (x / 7u64) % 11u64, (x / 7u64) % 11u64 + 1u64)
+                    sw_type(mut w, mut s, mut sh, ch.clone())
+                    m = "${sub(m.clone(), 0u64, c)}${ch}${sub(m.clone(), c, m.len())}"
+                    c = c + 1u64
+                } else if r < 75u64 {
+                    sw_key(mut w, mut s, mut sh, .Backspace)
+                    if c > 0u64 { m = "${sub(m.clone(), 0u64, c - 1u64)}${sub(m.clone(), c, m.len())}"; c = c - 1u64 }
+                } else if r < 85u64 {
+                    sw_key(mut w, mut s, mut sh, .Delete)
+                    if c < m.len() { m = "${sub(m.clone(), 0u64, c)}${sub(m.clone(), c + 1u64, m.len())}" }
+                } else if r < 93u64 {
+                    sw_key(mut w, mut s, mut sh, .Left)
+                    if c > 0u64 { c = c - 1u64 }
+                } else {
+                    sw_key(mut w, mut s, mut sh, .Right)
+                    if c < m.len() { c = c + 1u64 }
+                }
+                assert s.eols.len() == 1u64
+                assert s.src(0u64) == m
+                assert sw_abs(w, mut s) == c
+                assert cat(split_segs(m.clone(), 0u64, 65u64)) == m
+            }
+            update_pure(mut s, Msg.EscEdit)
+            assert s.note.joined() == "# H\n\n${m}\n"
+        }
+    }
+}

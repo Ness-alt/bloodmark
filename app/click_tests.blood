@@ -1,0 +1,120 @@
+namespace app
+
+priv fn ck_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match mm {
+        .Activate(b) => { st.out.push("act:${b}") }
+        .Click(i, _) => { st.out.push("click:${i}") }
+        _ => {}
+    }
+    update_pure(mut st, move mm)
+    c
+}
+
+priv const CK: str = "# H\n\nlong paragraph one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine thirty thirtyone thirtytwo thirtythree thirtyfour thirtyfive thirtysix thirtyseven thirtyeight thirtynine forty fortyone fortytwo fortythree fortyfour fortyfive fortysix fortyseven fortyeight fortynine fifty\n\n- bullet item text\n\n- [ ] task item text\n\n> [!NOTE]\n> alert body text here\n\ntail\n\n- long bullet alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta\n"
+
+priv fn ck_state() -> State {
+    let s = State.new()
+    s.note = core.Note.new(CK.clone())
+    s.has_note = true
+    s.cur = "t.md"
+    s.rebuild()
+    s
+}
+
+/// Real pointer press+release at (x, y); returns the block the click activated, or 999 if none.
+priv fn ck_click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) -> u64 {
+    s.out = []
+    w.input_with(mut s, ui.Input.Move { x, y }, draw, ck_on)
+    s.px = x
+    w.input_with(mut s, ui.Input.Down { x, y }, draw, ck_on)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw, ck_on)
+    if s.out.len() == 0u64 { return 999u64 }
+    s.act_ix
+}
+
+/// Where a real press+release landed: the mounted block, source line and caret column (act is false when nothing mounted).
+priv struct CkR { act: bool, blk: u64, line: u64, col: u64 }
+
+/// Press+release at (dx, dy) from the top-left of the rendered node `l<i>` (then `t`, then `sub` when given).
+priv fn ck_try(i: u64, mid: str, sub: str, dx: f32, dy: f32) -> CkR needs { std.sys.Fs, std.sys.Clock } {
+    let s = ck_state()
+    let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let doc = ui.key("root").child("body").child("main").child("doc")
+    let id0 = doc.child("l${i}")
+    let id1 = if mid.len() > 0u64 { id0.child(mid) } else { id0 }
+    let id = if sub.len() > 0u64 { id1.child(sub) } else { id1 }
+    let ix = w.slab.shown.find(id) ?? 99999u64
+    if ix == 99999u64 { return CkR { act: false, blk: 0u64, line: 0u64, col: 0u64 } }
+    let r = w.slab.shown.presented[ix]
+    let got = ck_click(mut w, mut s, r.x + dx, r.y + dy)
+    if !s.act || got == 999u64 { return CkR { act: false, blk: 0u64, line: 0u64, col: 0u64 } }
+    CkR { act: true, blk: s.act_ix, line: s.sl[s.foc], col: s.seg_start(s.foc) + s.lines[s.foc].selection.caret }
+}
+
+priv fn ck_adv(k: u64) -> f32 { note_adv() * k.to_f32() + note_adv() * 0.5 }
+
+test "CK: every wrapped line of a long paragraph mounts it and puts the caret at that line's start (and column)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ck_state()
+        let text: str = s.rl[1].text.clone()
+        let lines = wrap_text(text.clone(), note_cols(1180.0, true, 0.0))
+        assert lines.len() >= 5u64
+        let off: u64 = 0u64
+        for k in 0u64..lines.len() {
+            let a = ck_try(1u64, "", "w${k}", ck_adv(0u64), 5.0)
+            assert a.act && a.blk == 1u64 && a.line == 0u64 && a.col == off
+            let b = ck_try(1u64, "", "w${k}", ck_adv(3u64), 5.0)
+            assert b.act && b.blk == 1u64 && b.col == off + 3u64
+            off = off + lines[k].len() + 1u64
+        }
+    }
+}
+
+test "CK: bullet marker, bullet text, and a task's text mount the list and land on the right source line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let m = ck_try(2u64, "dot", "", 2.0, 5.0)
+        assert m.act && m.blk == 2u64 && m.line == 0u64 && m.col == 2u64
+        let t0 = ck_try(2u64, "t", "w0", ck_adv(0u64), 5.0)
+        assert t0.act && t0.blk == 2u64 && t0.line == 0u64 && t0.col == 2u64
+        let t1 = ck_try(2u64, "t", "w0", ck_adv(7u64), 5.0)
+        assert t1.act && t1.blk == 2u64 && t1.line == 0u64 && t1.col == 9u64
+        let k0 = ck_try(3u64, "t", "w0", ck_adv(0u64), 5.0)
+        assert k0.act && k0.blk == 2u64 && k0.line == 2u64 && k0.col == 6u64
+        let k1 = ck_try(3u64, "t", "w0", ck_adv(5u64), 5.0)
+        assert k1.act && k1.blk == 2u64 && k1.line == 2u64 && k1.col == 11u64
+        let km = ck_try(3u64, "dot", "", 2.0, 5.0)
+        assert km.act && km.blk == 2u64 && km.line == 2u64 && km.col == 6u64
+    }
+}
+
+test "CK: every wrapped line of a multi-line bullet mounts it with the caret at that line's start" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ck_state()
+        let text: str = s.rl[6].text.clone()
+        let lines = wrap_text(text.clone(), note_cols(1180.0, true, 8.0 + note_adv()))
+        assert lines.len() >= 3u64
+        let off: u64 = 0u64
+        for k in 0u64..lines.len() {
+            let a = ck_try(6u64, "t", "w${k}", ck_adv(0u64), 5.0)
+            assert a.act && a.blk == 5u64 && a.line == 0u64 && a.col == 2u64 + off
+            let b = ck_try(6u64, "t", "w${k}", ck_adv(2u64), 5.0)
+            assert b.act && b.blk == 5u64 && b.col == 4u64 + off
+            off = off + lines[k].len() + 1u64
+        }
+        let m = ck_try(6u64, "dot", "", 2.0, 5.0)
+        assert m.act && m.blk == 5u64 && m.line == 0u64 && m.col == 2u64
+    }
+}
+
+test "CK: an alert's title and body mount the quote and put the caret on the matching source line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let a = ck_try(4u64, "t", "w0", ck_adv(1u64), 5.0)
+        assert a.act && a.blk == 3u64 && a.line == 0u64
+        let b = ck_try(4u64, "t", "w0", ck_adv(9u64), 5.0)
+        assert b.act && b.blk == 3u64 && b.line == 1u64
+        let bar = ck_try(4u64, "bar", "", 1.0, 5.0)
+        assert bar.act && bar.blk == 3u64
+    }
+}

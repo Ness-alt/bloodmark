@@ -1,0 +1,127 @@
+namespace app
+
+priv fn ab_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_pure(mut st, move mm)
+    if st.has_want {
+        c.focus(line_id(st.want))
+        st.has_want = false
+    }
+    c
+}
+
+priv fn ab_key(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, key: ui.KeyIn, mods: ui.Mods) {
+    sync_live(mut s, w)
+    w.input_with(mut s, ui.Input.Key { key, mods }, draw, ab_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn ab_focus(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, j: u64) {
+    w.input_with(mut s, ui.Input.Focus { id: line_id(j) }, draw, ab_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+/// Caret at column `col` of focused line `j` using real Home and Right keys.
+priv fn ab_col(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, col: u64) {
+    ab_key(mut w, mut s, mut sh, .Home, ui.Mods {})
+    for _k in 0u64..col { ab_key(mut w, mut s, mut sh, .Right, ui.Mods {}) }
+}
+
+priv const AB: str = "# H\n\nalpha one\nbe\n\nlonger gamma\ndelta\n"
+
+priv fn ab_open(block: u64) -> ui.Scene<Msg> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("sandbox_notes")?
+    std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str(AB))?
+    ui.Scene.open<Msg>(64, 1100.0, 700.0)
+}
+
+test "AB Up on the first line mounts the previous block on its last line; Down on the last line mounts the next block on its first line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let w = ab_open(1u64)?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(2u64))
+        s.has_want = false
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ab_focus(mut w, mut s, mut sh, 0u64)
+        ab_key(mut w, mut s, mut sh, .Up, ui.Mods {})
+        assert s.act && s.act_ix == 1u64 && s.lines.len() == 2u64 && s.foc == 1u64
+        assert w.eph.focus == line_id(1u64)
+        ab_key(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.act && s.act_ix == 2u64 && s.foc == 0u64
+        assert w.eph.focus == line_id(0u64)
+    }
+}
+
+test "AB the column is kept across blocks and clamped to the shorter line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let w = ab_open(1u64)?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(2u64))
+        s.has_want = false
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ab_focus(mut w, mut s, mut sh, 0u64)
+        ab_col(mut w, mut s, mut sh, 8u64)
+        ab_key(mut w, mut s, mut sh, .Up, ui.Mods {})
+        assert s.act_ix == 1u64 && s.foc == 1u64
+        assert s.lines[1u64].value == "be" && s.lines[1u64].selection.caret == 2u64
+        ab_key(mut w, mut s, mut sh, .Up, ui.Mods {})
+        assert s.foc == 0u64 && s.act_ix == 1u64
+        ab_col(mut w, mut s, mut sh, 5u64)
+        ab_key(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.foc == 1u64 && s.lines[1u64].selection.caret == 2u64
+        ab_col(mut w, mut s, mut sh, 1u64)
+        ab_key(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.act_ix == 2u64 && s.foc == 0u64 && s.lines[0u64].selection.caret == 1u64
+    }
+}
+
+test "AB each block stays one undo step: edit A, Down into B, edit B, Cmd+Z undoes only B" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let w = ab_open(1u64)?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(1u64))
+        s.has_want = false
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let d0: u64 = s.note.undo_depth()
+        ab_focus(mut w, mut s, mut sh, 1u64)
+        w.input_with(mut s, ui.Input.Commit { text: "Q", composed: false }, draw, ab_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ab_key(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.act_ix == 2u64 && s.note.undo_depth() == d0 + 1u64
+        w.input_with(mut s, ui.Input.Commit { text: "R", composed: false }, draw, ab_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ab_key(mut w, mut s, mut sh, .Char { ch: 122u32 }, ui.Mods { cmd: true })
+        assert !s.act && s.note.undo_depth() == d0 + 1u64 && s.note.redo_depth() == 1u64
+        let j: str = s.note.joined()
+        assert j.contains("Q") && !j.contains("R")
+    }
+}
+
+test "AB nothing happens at the first block's first line and the last block's last line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let w = ab_open(1u64)?
+        let s = init_state()
+        update(mut s, Msg.Open("a.md"))
+        update_pure(mut s, Msg.Activate(0u64))
+        s.has_want = false
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ab_focus(mut w, mut s, mut sh, 0u64)
+        ab_key(mut w, mut s, mut sh, .Up, ui.Mods {})
+        assert s.act && s.act_ix == 0u64 && s.foc == 0u64
+        let last: u64 = s.note.block_count() - 1u64
+        update_pure(mut s, Msg.Activate(last))
+        s.has_want = false
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ab_focus(mut w, mut s, mut sh, s.lines.len() - 1u64)
+        let n: u64 = s.lines.len()
+        ab_key(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.act && s.act_ix == last && s.lines.len() == n
+        assert s.note.joined() == AB
+    }
+}

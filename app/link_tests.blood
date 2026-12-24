@@ -1,0 +1,112 @@
+namespace app
+
+priv fn lk_render(src: str, cur: str, files: Vec<str>) -> Vec<RLine> {
+    let out: Vec<RLine> = []
+    render_block_in(src, 0u64, files, cur, mut out)
+    out
+}
+
+test "LK a markdown link shows its label inline and gets a chip resolved against the note's folder" {
+    let rl = lk_render("see [Red Ochre](../minerals/red_ochre.md) now\n", "mines/deep/n.md", ["minerals/x.md", "mines/minerals/red_ochre.md"])
+    assert rl.len() == 1u64 && rl[0u64].text == "see Red Ochre now"
+    assert rl[0u64].links.len() == 1u64
+    let lk = rl[0u64].links[0u64].clone()
+    assert lk.label == "Red Ochre" && lk.path == "mines/minerals/red_ochre.md" && !lk.ext
+}
+
+test "LK core.resolve_rel normalises ./ and ../, drops #fragment, and refuses to leave the vault" {
+    assert core.resolve_rel("a/b", "../c/d.md") == "a/c/d.md"
+    assert core.resolve_rel("a/b", "./d.md#top") == "a/b/d.md"
+    assert core.resolve_rel("", "d.md") == "d.md"
+    assert core.resolve_rel("a", "../../d.md") == ""
+    assert core.resolve_rel("a", "/r/d.md") == "r/d.md"
+    assert core.resolve_rel("a", "x.txt") == ""
+    assert core.resolve_rel("a", "b%20c.md") == "a/b c.md"
+    assert core.path_dir("a/b/c.md") == "a/b" && core.path_dir("c.md") == ""
+}
+
+test "LK a link to a missing note keeps its label and gets the missing chip (empty path)" {
+    let rl = lk_render("go [Nowhere](gone.md)\n", "n.md", ["n.md"])
+    assert rl[0u64].text == "go Nowhere"
+    assert rl[0u64].links.len() == 1u64
+    assert rl[0u64].links[0u64].path == "" && !rl[0u64].links[0u64].ext && rl[0u64].links[0u64].target == "gone.md"
+}
+
+test "LK an external http(s) link shows its label and a non-navigating external chip" {
+    let rl = lk_render("read [the docs](https://example.com/a.md) ok\n", "n.md", ["a.md"])
+    assert rl[0u64].text == "read the docs ok"
+    assert rl[0u64].links.len() == 1u64
+    assert rl[0u64].links[0u64].ext && rl[0u64].links[0u64].path == "" && rl[0u64].links[0u64].label == "the docs"
+}
+
+test "LK bold, italic and code markers are not shown in the reading view" {
+    let rl = lk_render("a **bold** and *it* and `code` end\n", "n.md", [])
+    assert rl[0u64].text == "a bold and it and code end"
+}
+
+test "LK a table cell with a link shows only the label, markers stripped, pipes kept escaped" {
+    let rl = lk_render("| Mineral | N |\n|---|---|\n| [Red Ochre](../../minerals/red_ochre.md) | **1** \\| 2 |\n", "a/b/n.md", [])
+    assert rl.len() == 2u64
+    let c = table_cells(rl[1u64].text.clone())
+    assert c.len() == 2u64 && c[0u64] == "Red Ochre" && c[1u64] == "1 | 2"
+    assert !rl[1u64].text.contains("](")
+}
+
+test "LK wide characters and emoji count as two cells, combining marks as zero" {
+    assert cell_width("\u{1F48E}") == 2u64 && cell_width("\u{6731}\u{7802}\u{5370}") == 6u64
+    assert cell_width("e\u{301}") == 1u64 && cell_width("\u{2696}") == 1u64 && cell_width("abc") == 3u64
+    let a = wrap_text("aa \u{1F48E} bb", 5u64)
+    assert a.len() == 2u64 && a[0u64] == "aa \u{1F48E}" && a[1u64] == "bb"
+    let long = wrap_text("Vermilion-Red ok", 11u64)
+    assert long.len() == 2u64 && long[0u64] == "Vermilion-R" && long[1u64] == "ed ok"
+    let b = wrap_text("aa \u{1F48E} bb", 4u64)
+    assert b.len() == 3u64 && b[1u64] == "\u{1F48E}"
+}
+
+priv fn lk_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else { assert false; return ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+    w.slab.shown.laid[ix]
+}
+
+test "LK a wrapped table cell draws every line inside its row (no empty gap)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = State.new()
+        s.note = core.Note.new("| A | B |\n|---|---|\n| short | A frontier of mercury seeps, garnet gouges and ledger-wars fought over the colour of a streak plate. |\n")
+        s.has_note = true
+        s.cur = "t.md"
+        s.rebuild()
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let doc = ui.key("root").child("body").child("main").child("doc")
+        let row = lk_rect(w, doc.child("l1"))
+        let cell = doc.child("l1").child("c1")
+        let ccols: u64 = note_cols(1180.0, true, 0.0) / 2u64 - 2u64
+        let n: u64 = wrap_text("A frontier of mercury seeps, garnet gouges and ledger-wars fought over the colour of a streak plate.", ccols).len()
+        assert n >= 2u64
+        for k in 0u64..n {
+            let c = lk_rect(w, cell.child("w${k}"))
+            assert c.h > 0.0 && c.y >= row.y && c.bottom() <= row.bottom() + 0.01
+        }
+    }
+}
+
+test "LK commit_edit re-renders a relative md link and a table link exactly like a full render (same cur, same files)" {
+    let s = State.new()
+    s.files = ["x.md", "sub/y.md"]
+    s.cur = "sub/n.md"
+    s.note = core.Note.new("See [Y](y.md) here.\n\n| A | B |\n|---|---|\n| [X](../x.md) | 1 |\n\nTail\n")
+    s.has_note = true
+    s.rebuild()
+    assert s.rl[0u64].links[0u64].path == "sub/y.md"
+    s.activate(0u64)
+    s.lines[0u64].value = "See [Y](y.md) here, edited."
+    s.commit_edit()
+    s.activate(1u64)
+    s.lines[2u64].value = "| [X](../x.md) | 2 |"
+    s.commit_edit()
+    let full: Vec<RLine> = render_note_in(s.note, s.files.clone(), s.cur.clone())
+    assert same_rl(full, s.rl)
+    assert s.rl[0u64].links[0u64].path == "sub/y.md" && s.rl[3u64].links.len() == 0u64
+    assert s.rl[0u64].text == "See Y here, edited."
+}

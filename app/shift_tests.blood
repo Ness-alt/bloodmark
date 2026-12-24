@@ -1,0 +1,51 @@
+namespace app
+
+priv fn doc0() -> ui.Id { ui.key("root").child("body").child("main").child("doc") }
+
+priv fn sh_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_pure(mut st, move mm)
+    if st.has_want {
+        c.focus(line_id(st.want))
+        st.has_want = false
+    }
+    c
+}
+
+priv fn sh_gr(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else { assert false; return ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+    w.slab.shown.laid[ix]
+}
+
+/// Edit field x plus its source prefix (`pre` chars at one monospace advance each; the field has no padding) versus the
+/// rendered text x. A negative left pad on the field style was tried and has no effect (field rect and hit-testing unchanged),
+/// so the shift is accepted; see DECISIONS.md.
+/// Returns edit-minus-rendered, in px.
+priv fn shift_of(src: str, b: u64, pre: u64) -> f32 needs { std.sys.Fs, std.sys.Clock } {
+    let s = State.new()
+    s.note = core.Note.new(src.clone())
+    s.has_note = true
+    s.cur = "t.md"
+    s.rebuild()
+    let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let k1 = dbg("F l=${w.slab.shown.find(doc0().child("l${b}")) is .Some(_)} t=${w.slab.shown.find(doc0().child("l${b}").child("t")) is .Some(_)} w0=${w.slab.shown.find(doc0().child("l${b}").child("t").child("w0")) is .Some(_)}")
+    let doc = ui.key("root").child("body").child("main").child("doc")
+    let t = sh_gr(w, doc.child("l${b}").child("t").child("w0"))
+    ui.dispatch_with(mut w, mut s, Msg.Activate(b), draw, sh_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let f = sh_gr(w, line_id(0u64))
+    let x: f32 = f.x + pre.to_f32() * note_adv()
+    let d = dbg("SHIFT rendered_x=${t.x} field_x=${f.x} text_x=${x}")
+    x - t.x
+}
+
+test "SH measure: how far the text moves when a task and a bullet are activated" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        // Task: "- [ ] " is 6 advances against the rendered `[ ]` + gap (measured 33.8px). Bullet: "- " is 2.
+        let task: f32 = shift_of("# H\n\n- [ ] x task\n", 1u64, 6u64)
+        let bul: f32 = shift_of("# H\n\n- x bullet\n", 1u64, 2u64)
+        assert (task - 23.8).abs() <= 1.0
+        assert (bul - 2.6).abs() <= 1.0
+    }
+}

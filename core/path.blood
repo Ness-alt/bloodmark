@@ -42,3 +42,41 @@ pub fn path_error(rel: str) -> Option<PathError> {
 pub fn is_valid_path(rel: str) -> bool {
     path_error(rel) is .None
 }
+
+/// Directory part of a vault path ("a/b/c.md" -> "a/b", "c.md" -> "").
+pub fn path_dir(p: str) -> str {
+    let at: u64 = 0u64
+    for i in 0u64..p.len() {
+        if p.byte(i) == '/' { at = i }
+    }
+    if at == 0u64 { return "" }
+    let v: view str = p[0u64..at]
+    v.to_owned()
+}
+
+/// Resolve a markdown link destination against the folder `dir` of the note that holds it: `.` and `..` segments are
+/// folded, a leading `/` means the vault root, and `#fragment` / `?query` are dropped. Returns "" when the
+/// result climbs out of the vault or is not a valid vault path (`path_error`).
+pub fn resolve_rel(dir: str, dest: str) -> str {
+    let end: u64 = dest.len()
+    for i in 0u64..dest.len() {
+        let b: u8 = dest.byte(i)
+        if (b == '#' || b == '?') && i < end { end = i }
+    }
+    let d: view str = dest[0u64..end]
+    let clean: str = std.text.replace(d.to_owned(), "%20", " ")
+    let full: str = if clean.starts_with("/") { clean.clone() } else if dir.len() == 0u64 { clean.clone() } else { "${dir}/${clean}" }
+    let stack: Vec<str> = []
+    for seg in full.split("/") {
+        let s: str = "${seg}"
+        if s.len() == 0u64 || s == "." { continue }
+        if s == ".." {
+            if stack.len() == 0u64 { return "" }
+            let _ = stack.pop() ?? ""
+        } else {
+            stack.push(s)
+        }
+    }
+    let out: str = std.text.join(stack, "/")
+    if is_valid_path(out.clone()) { out } else { "" }
+}

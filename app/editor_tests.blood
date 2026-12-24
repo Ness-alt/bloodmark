@@ -285,33 +285,6 @@ test "clicking a (missing) chip only sets a quiet status; the guard and the curr
     }
 }
 
-test "Split line button splits the last-focused line at its stored caret and focuses the new line" {
-    provide { std.sys.MemFs, std.sys.Clock.Live } {
-        let s = opened("a.md")?
-        let w = ui.Scene.open<Msg>(64, 1000.0, 700.0)
-        let sh = ui.Window.headless(.Dark)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        send(mut w, mut s, Msg.Activate(1u64))
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        s.lines[1].select(4u64, 4u64)
-        s.foc = 1u64
-        send(mut w, mut s, Msg.SplitFocus)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        assert s.lines.len() == 3u64 && s.lines[1].value == "para" && s.lines[2].value == " two"
-        assert w.eph.focus == line_id(2u64)
-        update(mut s, Msg.EscEdit)
-        assert s.note.joined() == "# A\n\npara one\npara\n two\n\n- x\n- y\n\nend\n"
-    }
-}
-
-test "SplitFocus does nothing when no block is mounted" {
-    provide { std.sys.MemFs, std.sys.Clock.Live } {
-        let s = opened("a.md")?
-        update(mut s, Msg.SplitFocus)
-        assert !s.act && !s.dirty()
-    }
-}
-
 test "doc_title: frontmatter title, else first H1, else filename stem" {
     provide { std.sys.MemFs, std.sys.Clock.Live } {
         seed2("fm.md", "---\ntitle: \"Quoted Name\"\n---\n# Other\n")?

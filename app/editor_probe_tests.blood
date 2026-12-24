@@ -1,0 +1,105 @@
+namespace app
+
+/// D15 probe: can a multi-line `v.editor` (SharedDocument) edit text on ui 0.0.20 under the Runner-style loop?
+struct ProbeApp {
+    book: ui.SharedDocument
+    pane: ui.authority.Owner
+    log: Vec<str>
+}
+
+enum ProbeMsg { Ev(str) }
+
+priv fn probe_draw(s: ProbeApp, mut v: ui.View<ProbeMsg>) {
+    v.col("wrap", ui.Box { h: .Fill }, |mut v| {
+        v.editor_in("ed", "Block", .Fill, .Hug, ui.Font.body(), s.book, s.pane)
+        v.on_input({ move e =>
+            match e.kind {
+                .Text { text } => ui.Reply.Send(ProbeMsg.Ev("text:${text}"))
+                .Key { key, .. } => ui.Reply.Send(ProbeMsg.Ev(if key is .Enter { "enter" } else if key is .Backspace { "bs" } else if key is .Up { "up" } else if key is .Left { "left" } else { "key" }))
+                .Down { .. } => ui.Reply.Send(ProbeMsg.Ev("down"))
+                _ => ui.Reply.Pass
+            }
+        })
+    })
+}
+
+priv fn probe_on(mut s: ProbeApp, move msg: ProbeMsg, move cmds: ui.Cmds<ProbeMsg>) -> ui.Cmds<ProbeMsg> {
+    match msg { .Ev(t) => s.log.push(t) }
+    cmds
+}
+
+priv fn probe_open(text: str) -> Option<ProbeApp> {
+    let .Some(book) = ui.SharedDocument.new(ui.key("book"), text.clone(), ui.doc.HistoryLimit {}, 2) else { return .None }
+    let .Some(pane) = book.mount(ui.key("pane"), 1) else { return .None }
+    .Some(ProbeApp { book: move book, pane, log: [] })
+}
+
+test "D15 probe 1: the D6 failure is still there. Typing, Return and Backspace never edit a focused v.editor" {
+    let .Some(app) = probe_open("ab\ncd") else { assert false; return }
+    let w = ui.Scene.open<ProbeMsg>(32, 400.0, 300.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, probe_draw)
+    let field = ui.key("wrap").child("ed")
+    w.input_with(mut app, ui.Input.Focus { id: field }, probe_draw, probe_on)
+    assert w.eph.focus == field
+    w.input_with(mut app, ui.Input.Commit { text: "X", composed: false }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Key { key: .Char { ch: 121u32 } }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Key { key: .Enter }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Key { key: .Backspace }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Key { key: .Up }, probe_draw, probe_on)
+    assert app.book.doc.text == "ab\ncd"
+    assert w.eph.caret is .None
+    // Arrow keys do not move the pane selection either.
+    let .Some(ses) = app.book.session(app.pane) else { assert false; return }
+    assert ses.selection.caret == 0 && ses.selection.anchor == 0
+}
+
+test "D15 probe 2: a pointer press on the editor does not place the caret or a selection" {
+    let .Some(app) = probe_open("hello world\nsecond line") else { assert false; return }
+    let w = ui.Scene.open<ProbeMsg>(32, 400.0, 300.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, probe_draw)
+    let field = ui.key("wrap").child("ed")
+    let .Some(ix) = w.slab.shown.find(field) else { assert false; return }
+    let r = w.slab.shown.laid[ix]
+    w.input_with(mut app, ui.Input.Down { x: r.x + 40.0, y: r.y + 8.0 }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Up { x: r.x + 40.0, y: r.y + 8.0 }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Down { x: r.x + 10.0, y: r.y + 8.0 }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Move { x: r.x + 90.0, y: r.y + 8.0 }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Up { x: r.x + 90.0, y: r.y + 8.0 }, probe_draw, probe_on)
+    let .Some(ses) = app.book.session(app.pane) else { assert false; return }
+    assert ses.selection.caret == 0 && ses.selection.anchor == 0
+    assert w.eph.caret is .None
+}
+
+test "D15 probe 3: the only write path is Scene.edit_document, which an app owning the Scene can call (D3 route)" {
+    let .Some(app) = probe_open("ab\ncd") else { assert false; return }
+    let w = ui.Scene.open<ProbeMsg>(32, 400.0, 300.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, probe_draw)
+    let field = ui.key("wrap").child("ed")
+    w.input_with(mut app, ui.Input.Focus { id: field }, probe_draw, probe_on)
+    // Newline insert, then cross-line delete, as an app-side key handler would issue them.
+    let d1 = w.edit_document(mut app.book, field, 0, .Replace { selection: ui.doc.Selection { anchor: 2, caret: 2 }, text: "\n" })
+    assert d1 is .Some(_) && app.book.doc.text == "ab\n\ncd"
+    let d2 = w.edit_document(mut app.book, field, 1, .Replace { selection: ui.doc.Selection { anchor: 4, caret: 3 }, text: "" })
+    assert d2 is .Some(_) && app.book.doc.text == "ab\ncd"
+    assert w.edit_document(mut app.book, field, 2, .Undo) is .Some(_) && app.book.doc.text == "ab\n\ncd"
+    assert w.edit_document(mut app.book, field, 3, .Redo) is .Some(_) && app.book.doc.text == "ab\ncd"
+}
+
+test "D15 probe 4: on_input on the wrapper sees Text and Key events for a focused editor (so an app-side input path is reachable)" {
+    let .Some(app) = probe_open("ab") else { assert false; return }
+    let w = ui.Scene.open<ProbeMsg>(32, 400.0, 300.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, probe_draw)
+    let field = ui.key("wrap").child("ed")
+    w.input_with(mut app, ui.Input.Focus { id: field }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Commit { text: "Z", composed: false }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Key { key: .Enter }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Key { key: .Backspace }, probe_draw, probe_on)
+    w.input_with(mut app, ui.Input.Key { key: .Left }, probe_draw, probe_on)
+    assert app.log.len() == 4u64
+    assert app.log[0u64] == "text:Z" && app.log[1u64] == "enter" && app.log[2u64] == "bs" && app.log[3u64] == "left"
+    assert app.book.doc.text == "ab"
+}

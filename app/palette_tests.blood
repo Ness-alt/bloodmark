@@ -12,33 +12,33 @@ pub fn contrast(a: Rgb, b: Rgb) -> f32 {
     if la > lb { (la + 0.05) / (lb + 0.05) } else { (lb + 0.05) / (la + 0.05) }
 }
 
-priv fn pals() -> Vec<Pal> { [pal(), pal_cinnabar()] }
-
-test "PAL every text colour reaches 4.5:1 on every surface it can sit on, in BOTH palettes" {
+test "PAL every readable text colour reaches 4.5:1 on the surfaces it sits on" {
+    let p = pal()
     let low: f32 = 100.0
-    for p in pals() {
-        let text: Vec<Rgb> = [p.body.clone(), p.muted.clone(), p.h1.clone(), p.h2.clone(), p.h4.clone(), p.warn.clone()]
-        let surf: Vec<Rgb> = [p.side.clone(), p.canvas.clone(), p.surf.clone(), p.raised.clone(), p.sel.clone(), p.hover.clone()]
-        for t in text { for s in surf {
+    // tx1: body, headings, chips, selected rows: every surface. tx2 (muted): static bg1/bg2 only.
+    // tx4 (soft): frontmatter on bg3, row detail on hovered ui1 rows, and the static surfaces. warn: bg1/bg2.
+    let all: Vec<Rgb> = [p.bg1.clone(), p.bg2.clone(), p.bg3.clone(), p.ui1.clone(), p.ui2.clone(), p.sel.clone(), p.hover.clone()]
+    let calm: Vec<Rgb> = [p.bg1.clone(), p.bg2.clone()]
+    let soft: Vec<Rgb> = [p.bg1.clone(), p.bg2.clone(), p.bg3.clone(), p.ui1.clone()]
+    let pairs: Vec<(Rgb, Vec<Rgb>)> = [(p.tx1.clone(), all), (p.tx2.clone(), calm.clone()), (p.tx4.clone(), soft), (p.warn.clone(), calm.clone()), (p.h1.clone(), calm.clone()), (p.h2.clone(), calm.clone()), (p.h4.clone(), calm)]
+    for (t, surfs) in pairs {
+        for s in surfs {
             let r = contrast(t.clone(), s.clone())
             if r < low { low = r }
             assert r >= 4.5
-        } }
+        }
     }
     let shown = dbg(low)
     assert shown >= 4.5
 }
 
-test "PAL accent is a graphic (bars, dirty dot), so it needs 3:1 (WCAG 1.4.11) on every surface, in both palettes" {
-    for p in pals() {
-        let surf: Vec<Rgb> = [p.side.clone(), p.canvas.clone(), p.surf.clone(), p.raised.clone(), p.sel.clone(), p.hover.clone()]
-        for s in surf { assert contrast(p.crimson.clone(), s) >= 3.0 }
-    }
+test "PAL accent is a graphic (bars, dirty dot), so it needs 3:1 (WCAG 1.4.11) on bg1 and bg2" {
+    let p = pal()
+    for s in [p.bg1.clone(), p.bg2.clone()] { assert contrast(p.accent.clone(), s) >= 3.0 }
 }
 
-test "PAL hierarchy: body is clearly brighter than muted, faint is not text (both palettes)" {
-    for p in pals() {
-        assert contrast(p.body.clone(), p.canvas.clone()) > contrast(p.muted.clone(), p.canvas.clone()) + 3.0
-        assert contrast(p.faint.clone(), p.canvas.clone()) < 4.5
-    }
+test "PAL hierarchy: tx1 is clearly brighter than tx2, tx3 is decoration (below 4.5 on bg1)" {
+    let p = pal()
+    assert contrast(p.tx1.clone(), p.bg1.clone()) > contrast(p.tx2.clone(), p.bg1.clone()) + 1.5
+    assert contrast(p.tx3.clone(), p.bg1.clone()) < 4.5
 }

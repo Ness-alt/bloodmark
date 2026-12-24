@@ -1,25 +1,27 @@
 # Bloodmark
 
-An experimental, local-only, Obsidian-style Markdown editor written in [Blood](https://github.com/anomalyco/blood) 0.0.20. It has a pure `core/` engine and a native `ui` shell, and ships with a 300-note fantasy "rock world" vault to explore.
+![Bloodmark screenshot](docs/bloodmark.png)
 
-It has no network access, no telemetry and no subprocesses. The app only reads and writes `.md` files inside `./sandbox_notes/`; the bundled fonts are its only other reads.
+An experimental, local-only, Obsidian-style Markdown editor written in [Blood](https://github.com/anomalyco/blood) that is hopefully faster than electron. It has a pure `core/` engine and a native `ui` shell. Most notes open in ~1ms, and ~25ms for a 7500 block 110,000 word note. Reading works, editing is functional but unpleasant.
+
+No network access, no telemetry and no subprocesses. The app only reads and writes `.md` files inside `./sandbox_notes/`; the bundled fonts are its only other reads.
 
 ## Features
-- **Reading and editing:** a rendered reading view. Click a block to edit it line by line; Return splits a line, Backspace at the start of a line joins it to the one above, and each block edit is one undo step.
+- **Reading and editing:** a rendered reading view. Click any line to edit its block in place, with no panel and no layout jump; the caret lands where you clicked. Long lines wrap while you edit, at the same points as the reading view. Return splits a line, Backspace at the start of a line joins it to the one above, ↑/↓ move across rows, lines and into the neighbouring block, Esc finishes, and each block edit is one undo step.
+- **Markdown links:** `[text](path.md)` shows its label with a chip. Relative paths resolve against the note's folder, missing targets are flagged, and external links are shown but never opened.
+- **Tasks:** `- [ ]` and `- [x]` render as `[ ]` / `[x]` markers.
 - **Wikilinks:** `[[note]]`, `[[note|alias]]` and `[[note#heading]]` render as chips. Missing targets are flagged.
 - **Backlinks:** a "Linked mentions" list under each note.
 - **Search:** full-text vault search (⌘⇧F) that ignores case and accents.
+- **Splash:** launch shows the Bloodmark wordmark and tagline with the cursor on `welcome.md`; Return or a click opens a note. `--open <note>` skips it.
 - **Sidebar:** a note tree with a filter field, history back/forward, and a guarded New Note.
 - **Unsaved-changes prompt:** Save / Discard / Cancel whenever you switch notes or quit with edits.
-- **Two themes:**
-  - **Bloodmark:** blackletter JuliaMetal text on a true-dark crimson palette.
-  - **Cinnabar:** Inter and OpenMono on a neutral palette.
-  - The interface uses OpenMono in both themes, so switching (⌘⇧T) never shifts the layout.
+- **One theme:** OpenMono notes at Minimal's type scale (16px body, 640px column) on Minimal's neutral dark palette with a crimson accent. Palette and type scale from Minimal by Steph Ango (kepano/obsidian-minimal, MIT).
 - **Status bar:** load time, block count, word count and reading time, and frame time.
 
 ## Requirements
 - macOS on Apple Silicon (tested on macOS 27).
-- Blood 0.0.20 installed at `~/.blood/bin/blood` (0.0.19 also passed every check before the upgrade). Older or newer versions are untested, and Blood has no compatibility guarantees before 1.0.
+- Blood 0.0.21 installed at `~/.blood/bin/blood` (0.0.19 and 0.0.20 also passed every check). Older or newer versions are untested, and Blood has no compatibility guarantees before 1.0. Bloodmark is by no means adequate or recommended for use.
 
 ## Build and run
 Run these from the repo root, because the vault and font paths are relative to it:
@@ -28,11 +30,11 @@ Run these from the repo root, because the vault and font paths are relative to i
 blood check
 BLOOD_NO_VERDICT_CACHE=1 blood test
 blood build -o /tmp/bloodmark app.main
-/tmp/bloodmark                         # or: /tmp/bloodmark --open welcome.md --theme cinnabar
+/tmp/bloodmark                         # or: /tmp/bloodmark --open welcome.md
 ```
 
 - Plain `blood build app.main` (without `-o`) fails with errno 21.
-- To render a note offscreen without opening a window: `/tmp/bloodmark --open welcome.md --headless-render out.png --frames 3`.
+- To render a note offscreen without opening a window: `/tmp/bloodmark --open welcome.md --headless-render out.png --frames 3`. Test-rig flag: add `--edit N` to mount block N for editing in that render (used to compare edit and rendered views).
 
 ## Shortcuts
 | Keys | Action |
@@ -44,9 +46,10 @@ blood build -o /tmp/bloodmark app.main
 | ⌘Z / ⌘⇧Z | Undo / redo |
 | ⌘[ / ⌘] | History back / forward |
 | ⌘\ | Toggle the sidebar |
-| ⌘⇧T | Switch theme |
 | ↑ / ↓ | Previous / next note |
+| Return | Open the note under the sidebar cursor (or toggle a folder) |
 | Return, Backspace, Esc | Split a line, join lines, finish the block |
+| ↑ / ↓ while editing | Move between rows, lines and blocks |
 
 ## Layout
 - `core/`: pure logic.
@@ -65,7 +68,7 @@ blood build -o /tmp/bloodmark app.main
 - `DESIGN.md`: the visual system. `DECISIONS.md`: the architecture log and the Blood pre-alpha findings.
 
 ## Verification
-- **Tests:** about 290 headless tests.
+- **Tests:** about 360 headless tests, including real click and key events that check where `ui` draws the caret.
 - **Wikilink and frontmatter parity:** fixtures ported from the Blood ecosystem.
 - **Crash safety:** every vault write is re-run with a simulated failure at each disk operation. The file always ends up exactly old or exactly new.
 - **State-machine proof:** the unsaved-changes prompt is proven correct with `verify`, and a conformance test checks the real app against the model.
@@ -73,17 +76,16 @@ blood build -o /tmp/bloodmark app.main
 - **Smoke rig:** `scripts/smoke_rig.py` runs offscreen renders and timings.
 
 ## Limits
-- **Block editing:** a block is edited as one text field per line, because Blood's `ui` (as of 0.0.19) has no multi-line input that the app can drive.
+- **Block editing:** Blood's `ui` (as of 0.0.21) has no multi-line input the app can drive, so a block is edited as one stock text field per wrapped row, with the app handling the wrap and row-crossing keys. You can't select text across rows, input-method composition across a row join isn't handled, code blocks and frontmatter don't wrap, and lines with inline markup may wrap at slightly different points than the reading view. Task text shifts about 24px right when you start editing, because the `- [ ] ` source is shown.
+- **Link chips while editing:** only wikilink chips stay visible; markdown-link chips return when you finish the block.
 - **Links:** wikilinks appear as chips under their line, because `ui` has no inline styled text.
 - **Search results:** clicking a result opens the note but doesn't scroll to the match.
-- **Theme:** your choice isn't remembered between launches.
+- **Note type:** `ui` has no line-height or inline-style control, so lines use the face's natural spacing and `**strong**` is not bolded.
 - **Power loss:** saves are atomic renames without fsync. A file is never left half-written, but a save made just before a power cut may be lost.
 
 ## Licence
 - **Code:** MIT. See `LICENSE`.
 - **Fonts in `app/assets/`:** SIL Open Font Licence 1.1, each with its licence file alongside:
   - Astloch
-  - JuliaMetal (by cormullion)
-  - Inter
   - OpenMono
 - **Vendored packages:** keep their own MIT licences.

@@ -1,0 +1,90 @@
+namespace app
+
+priv fn gr(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else { assert false; return ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+    w.slab.shown.laid[ix]
+}
+
+priv fn probe_state(src: str) -> State {
+    let s = State.new()
+    s.note = core.Note.new(src.clone())
+    s.has_note = true
+    s.cur = "t.md"
+    s.rebuild()
+    s
+}
+
+priv const SRC: str = "# Head\n\nfirst para line here\n\n- bullet item\n\ntail\n"
+
+/// Activating block b moves nothing: field 0 sits where rendered line b was, the block keeps its height, the next block keeps its y.
+priv fn check_inplace(b: u64) needs { std.sys.Fs, std.sys.Clock } {
+    {
+        let s = probe_state(SRC)
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let doc = ui.key("root").child("body").child("main").child("doc")
+        let r = gr(w, doc.child("l${b}"))
+        let nx = gr(w, doc.child("l${b + 1u64}"))
+        send(mut w, mut s, Msg.Activate(b))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let f = gr(w, line_id(0u64))
+        let ed = gr(w, doc.child("editorw"))
+        let nx2 = gr(w, doc.child("l${b + 1u64}"))
+        assert (f.x - r.x).abs() <= 1.0 && (f.y - r.y).abs() <= 1.0
+        assert (ed.h - r.h).abs() <= 1.0
+        assert (nx2.y - nx.y).abs() <= 1.0
+    }
+}
+
+test "SE geometry: activating a heading, paragraph or bullet moves nothing on screen" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        check_inplace(0u64)
+        check_inplace(1u64)
+        check_inplace(2u64)
+    }
+}
+
+priv const FM: str = "---\ntitle: x\n---\n\n# Head\n\npara\n"
+
+test "SE leading blank lines: the heading after frontmatter does not shift and a no-op commit keeps the bytes" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = probe_state(FM)
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let doc = ui.key("root").child("body").child("main").child("doc")
+        // find the rendered heading line
+        let hix: u64 = 0u64
+        for i in 0u64..s.rl.len() { if s.rl[i].kind is .Heading { hix = i } }
+        let hb: u64 = s.rl[hix].block
+        let r = gr(w, doc.child("l${hix}"))
+        send(mut w, mut s, Msg.Activate(hb))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let f = gr(w, line_id(0u64))
+        assert (f.x - r.x).abs() <= 1.0 && (f.y - r.y).abs() <= 1.0
+        assert s.lines.len() == 1u64
+        update_pure(mut s, Msg.EscEdit)
+        assert s.note.text_view() == FM
+        assert !s.note.is_dirty()
+    }
+}
+
+test "SE chips stay while editing: activating a block with links moves nothing below it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = probe_state("# T\n\n- see [[a]] and [[b]]\n\ntail\n")
+        s.files = ["a.md"]
+        s.rebuild()
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let doc = ui.key("root").child("body").child("main").child("doc")
+        let bi: u64 = 0u64
+        for i in 0u64..s.rl.len() { if s.rl[i].kind is .Bullet { bi = i } }
+        let nx = gr(w, doc.child("l${bi + 1u64}"))
+        send(mut w, mut s, Msg.Activate(s.rl[bi].block))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let nx2 = gr(w, doc.child("l${bi + 1u64}"))
+        assert (nx2.y - nx.y).abs() <= 1.0
+    }
+}

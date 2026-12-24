@@ -1,0 +1,45 @@
+namespace app
+
+priv fn lgr(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else { assert false; return ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+    w.slab.shown.laid[ix]
+}
+
+/// Rendered y of display lines 0..n of block 0 versus the edit field y of source lines 0..n, and the y of the next block (line n).
+priv fn check_items(src: str, n: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let s = State.new()
+    s.note = core.Note.new(src.clone())
+    s.has_note = true
+    s.cur = "t.md"
+    s.rebuild()
+    let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let doc = ui.key("root").child("body").child("main").child("doc")
+    let ys: Vec<f32> = []
+    for k in 0u64..n { ys.push(lgr(w, doc.child("l${k}")).y) }
+    let nx = lgr(w, doc.child("l${n}")).y
+    send(mut w, mut s, Msg.Activate(0u64))
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.lines.len() == n
+    for k in 0u64..n {
+        let f = lgr(w, line_id(k))
+        let _ = dbg("LS k=${k} rendered_y=${ys[k]} edit_y=${f.y}")
+        assert (f.y - ys[k]).abs() <= 1.0
+    }
+    let nx2 = lgr(w, doc.child("l${n}")).y
+    let _ = dbg("LS next ${nx} -> ${nx2}")
+    assert (nx2 - nx).abs() <= 1.0
+}
+
+test "LS bullet items keep their y and the next block stays put when the list is edited" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { check_items("- one\n- two\n- three\n\ntail\n", 3u64) }
+}
+
+test "LS task items keep their y and the next block stays put when the list is edited" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { check_items("- [ ] one\n- [x] two\n- [ ] three\n\ntail\n", 3u64) }
+}
+
+test "LS a quote line keeps its y and the next block stays put when edited" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } { check_items("> quoted\n\ntail\n", 1u64) }
+}

@@ -59,3 +59,6 @@ pub fn State.words_text(s: State) -> str {
 }
 
 pub fn hints_text() -> str { "\u{2318}K filter \u{b7} \u{2318}\u{21E7}F search \u{b7} \u{2318}N new \u{b7} \u{2318}S save" }
+
+/// Status-bar hint while a block is mounted for editing.
+pub fn edit_hints_text() -> str { "Esc done \u{b7} \u{2318}Z undo \u{b7} \u{2318}S save" }

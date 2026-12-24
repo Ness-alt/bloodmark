@@ -59,3 +59,30 @@ test "P4 Msg.Activate through update mounts the block (is_pure routing)" {
         assert s.act && s.act_ix == 1u64 && s.lines.len() == 1u64 && s.lines[0u64].value == "para"
     }
 }
+
+test "TK task items render as Task lines with the checked state in level; plain bullets stay Bullet" {
+    let out: Vec<RLine> = []
+    render_block("- [ ] open\n- [x] done\n- [X] done too\n- plain\n", 0u64, [], mut out)
+    assert out.len() == 4u64
+    assert out[0u64].kind is .Task && out[0u64].level == 0u8 && out[0u64].text == "open"
+    assert out[1u64].kind is .Task && out[1u64].level == 1u8 && out[1u64].text == "done"
+    assert out[2u64].kind is .Task && out[2u64].level == 1u8
+    assert out[3u64].kind is .Bullet && out[3u64].text == "plain"
+    assert kind_indent(.Task) > kind_indent(.Bullet)
+}
+
+test "TK the task box is drawn as [ ] / [x] in the marker style (OpenMono has no U+2610 / U+2611)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = State.new()
+        s.note = core.Note.new("- [ ] open\n- [x] done\n")
+        s.has_note = true
+        s.cur = "t.md"
+        s.rebuild()
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let doc = ui.key("root").child("body").child("main").child("doc")
+        assert w.slab.shown.find(doc.child("l0").child("dot")) is .Some(_)
+        assert w.slab.shown.find(doc.child("l1").child("dot")) is .Some(_)
+    }
+}

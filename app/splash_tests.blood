@@ -1,0 +1,86 @@
+namespace app
+
+priv fn sp_vault() -> State needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("sandbox_notes")?
+    for n in ["a.md", "welcome.md", "z.md"] {
+        std.sys.Fs.write("sandbox_notes/${n}", std.bytes.of_str("# ${n}\n\ntext\n"))?
+    }
+    init_state()
+}
+
+priv fn sp_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(ix) = w.slab.shown.find(id) else { assert false; return ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+    w.slab.shown.laid[ix]
+}
+
+test "SP launch without --open: no note, cursor on welcome.md, splash shown, nothing queued" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = sp_vault()?
+        assert !s.has_note && s.tree_sel == "welcome.md" && s.out.len() == 0u64
+        let rows: Vec<TRow> = tree_rows(s)
+        assert rows[cursor_ix(s, rows)].path == "welcome.md"
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let main = ui.key("root").child("body").child("main")
+        assert !(w.slab.shown.find(main.child("splash")) is .None)
+        assert !(w.slab.shown.find(main.child("tagline")) is .None)
+        assert w.slab.shown.find(main.child("doc")) is .None
+        let top = ui.key("root").child("top")
+        assert w.slab.shown.find(top.child("tt").child("cur")) is .None
+        let bar = ui.key("root").child("status")
+        assert w.slab.shown.find(bar.child("blocks")) is .None && w.slab.shown.find(bar.child("words")) is .None
+        assert !(w.slab.shown.find(bar.child("problems")) is .None) && !(w.slab.shown.find(bar.child("hints")) is .None)
+    }
+}
+
+test "SP splash is centred in the main pane, sidebar open and hidden; wordmark sits over the tagline with an 8px gap" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        for open in [true, false] {
+            let s = sp_vault()?
+            s.side_open = open
+            let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+            let sh = ui.Window.headless(.Dark)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let main = ui.key("root").child("body").child("main")
+            let m = sp_rect(w, main)
+            let a = sp_rect(w, main.child("splash"))
+            let b = sp_rect(w, main.child("tagline"))
+            assert std.f32.abs((a.x + a.w / 2.0) - (m.x + m.w / 2.0)) < 1.0
+            assert std.f32.abs((b.x + b.w / 2.0) - (m.x + m.w / 2.0)) < 1.0
+            assert std.f32.abs(b.y - (a.y + a.h) - 8.0) < 0.5
+            let mid: f32 = (a.y + b.y + b.h) / 2.0
+            assert std.f32.abs(mid - (m.y + m.h / 2.0)) < 2.0
+        }
+    }
+}
+
+test "SP Return on the splash opens welcome.md; Down/Up still open on landing; click opens any note" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = sp_vault()?
+        update(mut s, Msg.TreeEnter)
+        assert s.has_note && s.cur == "welcome.md" && s.out.len() == 1u64
+        update(mut s, Msg.NavNext)
+        assert s.cur == "z.md"
+        let t = sp_vault()?
+        update(mut t, Msg.NavNext)
+        assert t.cur == "z.md"
+        let u = sp_vault()?
+        update(mut u, Msg.Open("a.md"))
+        assert u.has_note && u.cur == "a.md"
+    }
+}
+
+test "SP --open bypasses the splash" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = sp_vault()?
+        cli_open(mut s, "a.md")
+        assert s.has_note && s.cur == "a.md"
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let main = ui.key("root").child("body").child("main")
+        assert w.slab.shown.find(main.child("splash")) is .None
+        assert !(w.slab.shown.find(main.child("doc")) is .None)
+    }
+}

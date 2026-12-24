@@ -15,7 +15,7 @@ pub fn same_rl(a: Vec<RLine>, b: Vec<RLine>) -> bool {
 }
 
 priv fn seed_note() -> str {
-    "---\ntitle: Mid\ntags: [a, b]\n---\n# Heading One\n\nA paragraph with [[x]] and [[nope|alias]].\nSecond line.\n\n- one\n- two\n\n> quoted text\n\n```blood\nlet a = 1\n```\n\n| h1 | h2 |\n|----|----|\n| a  | b  |\n\n## Sub\n\nTail paragraph.\n\n---\n\nLast block\n"
+    "---\ntitle: Mid\ntags: [a, b]\n---\n# Heading One\n\nA paragraph with [[x]] and [[nope|alias]].\nSecond line. See [Y](y.md) and [X](../x.md).\n\n- one\n- two\n\n> quoted text\n\n```blood\nlet a = 1\n```\n\n| h1 | h2 |\n|----|----|\n| [Y](y.md)  | b  |\n\n## Sub\n\nTail paragraph.\n\n---\n\nLast block\n"
 }
 
 priv fn snippet(k: u64) -> str {
@@ -34,6 +34,7 @@ priv fn snippet(k: u64) -> str {
 test "incremental re-render equals a full rebuild over random edit/split/merge/undo/redo" {
     let s = State.new()
     s.files = ["x.md", "sub/y.md"]
+    s.cur = "sub/n.md"
     s.note = core.Note.new(seed_note())
     s.has_note = true
     s.rebuild()
@@ -68,7 +69,7 @@ test "incremental re-render equals a full rebuild over random edit/split/merge/u
             update_pure(mut s, .Enter(0u64))
             s.commit_edit()
         }
-        assert same_rl(render_note(s.note, s.files.clone()), s.rl)
+        assert same_rl(render_note_in(s.note, s.files.clone(), s.cur.clone()), s.rl)
         assert s.sig.len() == s.note.block_count()
     }
 }

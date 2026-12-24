@@ -140,3 +140,29 @@ test "TB sidebar budget: unicode_and_entities.md at depth 2 fits, a long name is
     assert e.contains("\u{2026}")
     assert e.ends_with(".md")
 }
+
+test "TB icon buttons: five 28x24 named controls with a 16px glyph, group width matches tb_w" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = State.new()
+        s.note = core.Note.new("# Hi\n\ntext\n")
+        s.has_note = true
+        s.cur = "t.md"
+        s.rebuild()
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let tb = ui.key("root").child("top").child("tb")
+        let names = ["Toggle sidebar", "New note", "Save", "Undo", "Redo"]
+        let keys = ["side", "new", "save", "undo", "redo"]
+        for k in 0u64..5u64 {
+            let r = tb_rect(w, tb.child(keys[k]))
+            assert r.w == 28.0 && r.h == 24.0
+            let g = tb_rect(w, tb.child(keys[k]).child("g"))
+            assert g.w == 16.0 && g.h == 16.0
+            assert w.a11y.speak(tb.child(keys[k])) == "button, ${names[k]}"
+        }
+        let a = tb_rect(w, tb.child("side"))
+        let z = tb_rect(w, tb.child("redo"))
+        assert std.f32.abs((z.right() - a.x) + 16.0 - tb_w()) < 0.01
+    }
+}

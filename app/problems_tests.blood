@@ -106,11 +106,10 @@ test "PR: lazy relint: count lags unsaved edits, drops after a link-fixing edit 
     }
 }
 
-test "PR: status bar with the Problems button fits at 760 in both themes" {
+test "PR: status bar with the Problems button fits at 760" {
     provide { std.sys.MemFs, std.sys.Clock.Live } {
-        for id in [0u8, 1u8] {
+        {
             let s = pr_state()?
-            s.theme = id
             update(mut s, Msg.Open("a.md"))
             s.status = "saved a.md"
             let w = pr_scene(s, 760.0)

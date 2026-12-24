@@ -1,0 +1,178 @@
+namespace app
+
+// These tests follow the real loop in main.blood: sync_live runs before update (inside the on callback), sync_focus before every
+// draw, and every assertion reads the SCENE caret (w.eph), the one ui draws, never the app's TextField.selection.
+
+priv fn sc_on(mut s: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_pure(mut s, move mm)
+    if s.has_want {
+        c.focus(line_id(s.want))
+        s.has_want = false
+    }
+    c
+}
+
+// One real-loop turn after an update: sync_focus (as main.blood does before every Draw), then a redraw of the app state it left.
+priv fn sc_frame(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window) {
+    sync_focus(mut s, w)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn sc_in(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, ev: ui.Input) {
+    sync_live(mut s, w)
+    w.input_with(mut s, ev, draw, sc_on)
+    sc_frame(mut w, mut s, mut sh)
+}
+
+priv fn sc_key(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, key: ui.KeyIn) {
+    sc_in(mut w, mut s, mut sh, ui.Input.Key { key, mods: ui.Mods {} })
+}
+
+priv fn sc_type(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, text: str) {
+    sc_in(mut w, mut s, mut sh, ui.Input.Commit { text: text.clone(), composed: false })
+}
+
+priv fn sc_focus(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, j: u64) {
+    w.input_with(mut s, ui.Input.Focus { id: line_id(j) }, draw, sc_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+/// (focused field, caret byte) from the scene.
+priv fn sc_caret(w: ui.Scene<Msg>) -> (ui.Id, u64) {
+    if w.eph.selection is .Some(sel) { return (sel.field, sel.head.to_u64()) }
+    if w.eph.caret is .Some(c) { return (c.field, c.at.to_u64()) }
+    (ui.Id.none(), 0u64)
+}
+
+priv fn sc_abs(s: State, f: ui.Id, c: u64) -> u64 {
+    for k in 0u64..s.lines.len() { if line_id(k) == f { return s.seg_start(k) + c } }
+    999999u64
+}
+
+priv fn sc_open(src: str, b: u64) -> (State, ui.Scene<Msg>, ui.Window) {
+    let s = State.new()
+    s.note = core.Note.new(src.clone())
+    s.has_note = true
+    s.cur = "t.md"
+    s.rebuild()
+    s.vw = 1180.0
+    update_pure(mut s, Msg.Activate(b))
+    s.has_want = false
+    let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+    let sh = ui.Window.headless(.Dark)
+    sc_frame(mut w, mut s, mut sh)
+    sc_focus(mut w, mut s, mut sh, 0u64)
+    sc_key(mut w, mut s, mut sh, .Home)
+    (s, w, sh)
+}
+
+priv const SCP: str = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa quebec romeo sierra tango"
+
+test "SC typing mid-row advances the scene caret by one per letter" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sc_open("# H\n\n${SCP}\n", 1u64)
+        for _k in 0u64..5u64 { sc_key(mut w, mut s, mut sh, .Right) }
+        let (f0, c0) = sc_caret(w)
+        assert f0 == line_id(0u64) && c0 == 5u64
+        for ch in ["a", "b", "c"] { sc_type(mut w, mut s, mut sh, ch) }
+        let (f1, c1) = sc_caret(w)
+        assert f1 == line_id(0u64) && c1 == 8u64
+        sc_key(mut w, mut s, mut sh, .Backspace)
+        let (f2, c2) = sc_caret(w)
+        assert f2 == line_id(0u64) && c2 == 7u64
+        sc_key(mut w, mut s, mut sh, .Delete)
+        let (f3, c3) = sc_caret(w)
+        assert c3 == 7u64
+        sc_key(mut w, mut s, mut sh, .Left)
+        let (f4, c4) = sc_caret(w)
+        assert c4 == 6u64
+        sc_key(mut w, mut s, mut sh, .Right)
+        sc_key(mut w, mut s, mut sh, .Right)
+        let (f5, c5) = sc_caret(w)
+        assert c5 == 8u64
+    }
+}
+
+test "SC typing past the wrap column moves the scene caret to the next row at the right column" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sc_open("# H\n\nshort\n", 1u64)
+        sc_key(mut w, mut s, mut sh, .End)
+        for _k in 0u64..70u64 { sc_type(mut w, mut s, mut sh, "a") }
+        assert s.lines.len() == 2u64
+        let (f, c) = sc_caret(w)
+        assert f == line_id(1u64) && c == 75u64 - s.lines[0u64].value.len()
+    }
+}
+
+test "SC Backspace at the start of a continuation row moves the scene caret to the previous row's end" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sc_open("# H\n\n${SCP}\n", 1u64)
+        let cut: u64 = s.lines[0u64].value.len()
+        sc_focus(mut w, mut s, mut sh, 1u64)
+        sc_key(mut w, mut s, mut sh, .Home)
+        sc_key(mut w, mut s, mut sh, .Backspace)
+        let (f, c) = sc_caret(w)
+        // The join makes a longer word, so the wrap moves: check the absolute source position of the scene caret.
+        let abs: u64 = sc_abs(s, f, c)
+        assert abs == cut - 1u64
+    }
+}
+
+test "SC arrows cross rows in the scene" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sc_open("# H\n\n${SCP}\n", 1u64)
+        let cut: u64 = s.lines[0u64].value.len()
+        sc_key(mut w, mut s, mut sh, .End)
+        sc_key(mut w, mut s, mut sh, .Right)
+        let (f, c) = sc_caret(w)
+        assert f == line_id(1u64) && c == 1u64
+        sc_key(mut w, mut s, mut sh, .Home)
+        sc_key(mut w, mut s, mut sh, .Left)
+        let (f2, c2) = sc_caret(w)
+        assert f2 == line_id(0u64) && c2 == cut - 1u64
+    }
+}
+
+// Pure state level: an update sets the app selection; the pre-draw sync_focus must not overwrite it with the stale scene caret.
+priv fn sp_open(src: str) -> (State, ui.Scene<Msg>, ui.Window) {
+    let (s, w, sh) = sc_open(src, 1u64)
+    (s, w, sh)
+}
+
+test "SC pre-draw sync_focus keeps the app selection an update just set (Right)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sp_open("# H\n\n${SCP}\n")
+        sync_live(mut s, w)
+        update_pure(mut s, Msg.SegRight(0u64))
+        assert s.lines[0u64].selection.caret == 1u64
+        sync_focus(mut s, w)
+        assert s.lines[0u64].selection.caret == 1u64
+    }
+}
+
+test "SC pre-draw sync_focus keeps the app selection an update just set (typing)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sp_open("# H\n\n${SCP}\n")
+        sync_live(mut s, w)
+        sc_key(mut w, mut s, mut sh, .Right)
+        sync_live(mut s, w)
+        w.input_with(mut s, ui.Input.Commit { text: "Q", composed: false }, draw, sc_on)
+        let after: u64 = s.lines[0u64].selection.caret
+        assert after == 2u64
+        sync_focus(mut s, w)
+        assert s.lines[0u64].selection.caret == after
+    }
+}
+
+test "SC pre-draw sync_focus keeps the app selection an update just set (Backspace)" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sp_open("# H\n\n${SCP}\n")
+        sc_focus(mut w, mut s, mut sh, 0u64)
+        for _k in 0u64..3u64 { sc_key(mut w, mut s, mut sh, .Right) }
+        sync_live(mut s, w)
+        update_pure(mut s, Msg.Back(0u64))
+        assert s.lines[0u64].selection.caret == 2u64
+        sync_focus(mut s, w)
+        assert s.lines[0u64].selection.caret == 2u64
+    }
+}

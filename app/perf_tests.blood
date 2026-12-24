@@ -41,7 +41,7 @@ test "perf: commit_edit on giant_ledger block 10" {
         // Bound is 45 ms. History: 153 ms (full re-render), ~23 ms (incremental render, full span re-parse), ~11 ms
         // with incremental span recompute in core (Note.deactivate_block). Typical measurement ~15 ms; bound ~3x.
         assert us < 45_000u64
-        let full: Vec<RLine> = render_note(s.note, s.files.clone())
+        let full: Vec<RLine> = render_note_in(s.note, s.files.clone(), s.cur.clone())
         assert same_rl(full, s.rl)
     }
 }

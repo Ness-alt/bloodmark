@@ -10,7 +10,7 @@ Experimental, local-only Obsidian-style Markdown editor built in Anomaly Co's Bl
 - **No system modifications:** Never curl-pipe install scripts, run `sudo`, modify system directories, or run `blood update` without explicit user approval.
 - **Pause on missing OS GPU deps:** If Xcode CLT, Clang, Vulkan, or `wgpu-native` prerequisites are missing, stop and report what is needed instead of installing anything.
 - **File isolation:** The app may only read, list, create, and write `.md` files inside `./sandbox_notes/`. Never touch parent directories, `$HOME`, or real user files.
-  - **Font asset exception (approved 2026-12-23, widened 2026-12-23):** the app may additionally read, read-only via `ui` font registration, exactly these bundled SIL OFL 1.1 font files in `app/assets/`, each with its licence alongside: `Astloch-Bold.ttf` (wordmark; `Astloch-OFL.txt`), `JuliaMetal-Regular.ttf` (Bloodmark theme; `JuliaMetal-OFL.txt`), `Inter-{Regular,SemiBold,Bold}.ttf` (Cinnabar theme; `Inter-OFL.txt`), `OpenMono-{Regular,SemiBold,Bold}.ttf` (Cinnabar mono; `OpenMono-OFL.txt`). No other non-`.md` file reads.
+  - **Font asset exception (approved 2026-12-23, widened 2026-12-23, narrowed 2026-12-23):** the app may additionally read, read-only via `ui` font registration, exactly these bundled SIL OFL 1.1 font files in `app/assets/`, each with its licence alongside: `Astloch-Bold.ttf` (wordmark and splash; `Astloch-OFL.txt`), `OpenMono-{Regular,SemiBold,Bold}.ttf` (note, code, editor and chrome; `OpenMono-OFL.txt`). No other non-`.md` file reads.
 
 ## Build & Compiler Hygiene
 - Do not guess Blood APIs. Load the `blood-api-notes` skill before writing Blood code; if it is empty, run `scout` first.
