@@ -57,6 +57,7 @@ priv fn run_app(move st: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys
                     let leased = r.take_slot(slot)
                     if move leased is .Some(lw) {
                         defer r.restore_slot(slot, move lw)
+                        sync_focus(mut s, lw.session.scene)
                         let t0: u64 = std.sys.Clock.now()
                         s.mark_frame(t0)
                         draw(s, mut lw.session.scene.draft)

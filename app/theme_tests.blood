@@ -78,6 +78,7 @@ test "TH top bar at 760 is non-overlapping in both themes, sidebar open and hidd
             let brand = tb_rect(w, top.child("brandw").child("brand"))
             assert cur.right() < th.x
             assert th.x > brand.right()
+            assert brand.x == 92.0 && brand.right() <= brand_w(open)
             assert th.right() <= side.x + 0.01
             assert side.right() <= redo.x + 0.01
             assert redo.right() <= 760.0 - 16.0 + 0.01

@@ -1,0 +1,254 @@
+namespace app
+
+priv fn ol_on(mut st: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock } {
+    update(mut st, move mm)
+    c
+}
+
+priv fn ol_press(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, key: ui.KeyIn, mods: ui.Mods) needs { std.sys.Fs, std.sys.Clock } {
+    w.input_with(mut s, ui.Input.Key { key, mods }, draw, ol_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn ol_vault() -> State needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for n in ["a.md", "sub/c.md", "sub/deep/e.md", "sub/d.md", "z.md"] {
+        let at: u64 = 0u64
+        for i in 0u64..n.len() { if n.byte(i) == '/' { at = i } }
+        if at > 0u64 { std.sys.Fs.make_dir_all("sandbox_notes/${n[0u64..at]}")? } else { std.sys.Fs.make_dir_all("sandbox_notes")? }
+        std.sys.Fs.write("sandbox_notes/${n}", std.bytes.of_str("# ${n}\n\ntext\n"))?
+    }
+    init_state()
+}
+
+priv fn ol_dirty(mut s: State) {
+    assert s.note.activate_block(0u64)
+    assert s.note.edit_active_body("# changed")
+    s.note.deactivate_block()
+    assert s.dirty()
+}
+
+priv fn ol_open(s: State, p: str) -> bool {
+    for q in s.open { if q == p { return true } }
+    false
+}
+
+test "OL Down/Up visit folders and notes in display order; a folder only selects, the open note stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ol_vault()?
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "a.md" && s.cur == "a.md"
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "sub" && s.cur == "a.md"
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "z.md" && s.cur == "z.md"
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "z.md"
+        ol_press(mut w, mut s, mut sh, .Up, ui.Mods {})
+        assert s.tree_sel == "sub" && s.cur == "z.md"
+        ol_press(mut w, mut s, mut sh, .Up, ui.Mods {})
+        ol_press(mut w, mut s, mut sh, .Up, ui.Mods {})
+        assert s.tree_sel == "a.md" && s.cur == "a.md"
+    }
+}
+
+test "OL Right expands, Right again enters the first child (opening a note); Left collapses, Left on a child goes to the parent" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ol_vault()?
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        update(mut s, Msg.Open("a.md"))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "sub" && !ol_open(s, "sub")
+        ol_press(mut w, mut s, mut sh, .Right, ui.Mods {})
+        assert ol_open(s, "sub") && s.tree_sel == "sub" && s.cur == "a.md"
+        ol_press(mut w, mut s, mut sh, .Right, ui.Mods {})
+        assert s.tree_sel == "sub/c.md" && s.cur == "sub/c.md"
+        ol_press(mut w, mut s, mut sh, .Right, ui.Mods {})
+        assert s.tree_sel == "sub/c.md"
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods {})
+        assert s.tree_sel == "sub" && s.cur == "sub/c.md" && ol_open(s, "sub")
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods {})
+        assert !ol_open(s, "sub") && s.tree_sel == "sub"
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods {})
+        assert s.tree_sel == "sub"
+    }
+}
+
+test "OL Alt+Right expands the whole subtree, Alt+Left collapses it; nested Left climbs one level" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ol_vault()?
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "sub"
+        ol_press(mut w, mut s, mut sh, .Right, ui.Mods { opt: true })
+        assert ol_open(s, "sub") && ol_open(s, "sub/deep")
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "sub/c.md"
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "sub/d.md"
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "sub/deep"
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        assert s.tree_sel == "sub/deep/e.md"
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods {})
+        assert s.tree_sel == "sub/deep"
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods {})
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods {})
+        assert s.tree_sel == "sub"
+        ol_press(mut w, mut s, mut sh, .Right, ui.Mods { opt: true })
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods { opt: true })
+        assert !ol_open(s, "sub") && !ol_open(s, "sub/deep") && s.tree_sel == "sub"
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods {})
+        assert s.tree_sel == "sub"
+    }
+}
+
+test "OL Return toggles a folder and does nothing on a note; clicking a folder selects and toggles it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ol_vault()?
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        ol_press(mut w, mut s, mut sh, .Enter, ui.Mods {})
+        assert s.tree_sel == "a.md" && s.cur == "a.md" && s.open.len() == 0u64
+        ol_press(mut w, mut s, mut sh, .Down, ui.Mods {})
+        ol_press(mut w, mut s, mut sh, .Enter, ui.Mods {})
+        assert ol_open(s, "sub")
+        ol_press(mut w, mut s, mut sh, .Enter, ui.Mods {})
+        assert !ol_open(s, "sub")
+        update(mut s, Msg.Open("z.md"))
+        update(mut s, Msg.Toggle("sub"))
+        assert s.tree_sel == "sub" && ol_open(s, "sub") && s.cur == "z.md"
+    }
+}
+
+test "OL Left/Right inside the filter field do not drive the tree" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ol_vault()?
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        w.input_with(mut s, ui.Input.Focus { id: filter_id() }, draw, ol_on)
+        w.input_with(mut s, ui.Input.Commit { text: "s", composed: false }, draw, ol_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.filter == "s" && s.fin
+        let sel0: str = s.tree_sel.clone()
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods {})
+        w.input_with(mut s, ui.Input.Commit { text: "X", composed: false }, draw, ol_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.filter == "Xs"
+        ol_press(mut w, mut s, mut sh, .Right, ui.Mods {})
+        w.input_with(mut s, ui.Input.Commit { text: "Y", composed: false }, draw, ol_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.filter == "XsY"
+        ol_press(mut w, mut s, mut sh, .Right, ui.Mods { opt: true })
+        ol_press(mut w, mut s, mut sh, .Enter, ui.Mods {})
+        assert s.tree_sel == sel0 && s.open.len() == 0u64 && s.filter == "XsY"
+    }
+}
+
+test "OL with a filter the cursor walks the filtered rows only; folders cannot collapse" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ol_vault()?
+        update(mut s, Msg.Filter("sub/"))
+        update(mut s, Msg.BlurFilter)
+        update(mut s, Msg.NavNext)
+        assert s.tree_sel == "sub" && !s.has_note
+        update(mut s, Msg.NavNext)
+        assert s.tree_sel == "sub/c.md" && s.cur == "sub/c.md"
+        update(mut s, Msg.TreeLeft(false))
+        assert s.tree_sel == "sub" && s.cur == "sub/c.md"
+        update(mut s, Msg.TreeLeft(false))
+        assert s.tree_sel == "sub"
+        update(mut s, Msg.NavPrev)
+        assert s.tree_sel == "sub"
+    }
+}
+
+test "OL dirty note: landing on a note prompts, Cancel restores the cursor to the open note" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ol_vault()?
+        update(mut s, Msg.Open("a.md"))
+        ol_dirty(mut s)
+        update(mut s, Msg.NavNext)
+        assert s.tree_sel == "sub" && s.cur == "a.md" && s.pend is .None
+        update(mut s, Msg.TreeRight(false))
+        update(mut s, Msg.TreeRight(false))
+        assert s.tree_sel == "sub/c.md" && s.pend is .Open && s.cur == "a.md"
+        update(mut s, Msg.GuardCancel)
+        assert s.tree_sel == "a.md" && s.cur == "a.md" && s.dirty()
+        update(mut s, Msg.NavNext)
+        update(mut s, Msg.TreeRight(false))
+        update(mut s, Msg.GuardDiscard)
+        assert s.tree_sel == "sub/c.md" && s.cur == "sub/c.md" && !s.dirty()
+    }
+}
+
+test "OL the cursor follows a note opened by click, search hit, history or create" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ol_vault()?
+        update(mut s, Msg.NavNext)
+        update(mut s, Msg.NavNext)
+        assert s.tree_sel == "sub"
+        update(mut s, Msg.Open("z.md"))
+        assert s.tree_sel == "z.md"
+        update(mut s, Msg.OpenHit("sub/deep/e.md", 0u64))
+        assert s.tree_sel == "sub/deep/e.md"
+        update(mut s, Msg.HistBack)
+        assert s.tree_sel == "z.md"
+        update(mut s, Msg.Toggle("sub"))
+        update(mut s, Msg.NewName("sub/new.md"))
+        update(mut s, Msg.NewCreate)
+        assert s.tree_sel == "sub/new.md"
+    }
+}
+
+test "OL a pointer click into the filter (no typing yet): arrows and Return leave the tree alone, Esc hands them back" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let s = ol_vault()?
+        s.filter = "abc"
+        s.side_open = true
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let ix = w.slab.shown.find(filter_id()) ?? 0u64
+        let r = w.slab.shown.presented[ix]
+        let x = r.x + r.w - 6.0
+        let y = r.y + r.h / 2.0
+        w.input_with(mut s, ui.Input.Move { x, y }, draw, ol_on)
+        w.input_with(mut s, ui.Input.Down { x, y }, draw, ol_on)
+        w.input_with(mut s, ui.Input.Up { x, y }, draw, ol_on)
+        assert w.eph.focus == filter_id()
+        assert !s.fin
+        sync_focus(mut s, w)
+        assert s.field_focus
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let sel0: str = s.tree_sel.clone()
+        let cur0: str = s.cur.clone()
+        ol_press(mut w, mut s, mut sh, .Right, ui.Mods {})
+        ol_press(mut w, mut s, mut sh, .Left, ui.Mods {})
+        ol_press(mut w, mut s, mut sh, .Enter, ui.Mods {})
+        assert s.tree_sel == sel0 && s.cur == cur0 && s.open.len() == 0u64 && s.filter == "abc"
+        assert s.field_focus
+        update(mut s, Msg.TreeRight(false))
+        update(mut s, Msg.NavNext)
+        assert s.tree_sel == sel0
+        ol_press(mut w, mut s, mut sh, .Escape, ui.Mods {})
+        assert s.foc_req == 3u8 && !s.fin
+        w.eph.focus = ui.Id.none()
+        sync_focus(mut s, w)
+        assert !s.field_focus
+        update(mut s, Msg.Filter(""))
+        update(mut s, Msg.NavNext)
+        assert s.tree_sel != sel0
+    }
+}

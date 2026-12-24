@@ -26,6 +26,9 @@ pub enum Msg {
     Missing(str)
     NavPrev
     NavNext
+    TreeLeft(bool)
+    TreeRight(bool)
+    TreeEnter
     FocusFilter
     BlurFilter
     NewKey
@@ -51,6 +54,7 @@ pub struct State {
     open: Vec<str>
     filter: str
     cur: str
+    tree_sel: str
     note: core.Note
     has_note: bool
     rl: Vec<RLine>
@@ -76,6 +80,7 @@ pub struct State {
     want: u64
     foc: u64
     fin: bool
+    field_focus: bool
     load_ns: u64
     has_load: bool
     frames: Vec<u64>
@@ -109,9 +114,9 @@ pub fn page_blocks() -> u64 { 150u64 }
 
 pub fn State.new() -> State {
     State {
-        files: [], open: [], filter: "", cur: "", note: core.Note.new(""), has_note: false, rl: [], snap: "", sig: [], shown: page_blocks(),
+        files: [], open: [], filter: "", cur: "", tree_sel: "", note: core.Note.new(""), has_note: false, rl: [], snap: "", sig: [], shown: page_blocks(),
         status: "", fatal: "", new_open: false, side_open: true, new_name: "", new_err: "", pend: .None, pend_path: "",
-        act: false, act_ix: 0u64, orig: "", eol: "\n", eols: [], quit: false, lines: [], has_want: false, want: 0u64, foc: 0u64, fin: false,
+        act: false, act_ix: 0u64, orig: "", eol: "\n", eols: [], quit: false, lines: [], has_want: false, want: 0u64, foc: 0u64, fin: false, field_focus: false,
         load_ns: 0u64, has_load: false, frames: [], fdur_ns: 0u64, now_ns: 0u64,
         hist: [], hix: 0u64, pend_hix: 0u64, pend_hit: false, pend_off: 0u64, foc_req: 0u8, out: [], last_err: "",
         ix: core.build_index([]), has_ix: false, mentions: [], searching: false, problems: false, lint: [], lint_memo: core.LintMemo.new(), lint_stale: false, query: "", hits: [], words: 0u64, theme: 0u8, fade: 0u8, fade_req: 0u8,
@@ -356,7 +361,15 @@ pub fn State.activate(mut s: State, i: u64) {
 
 /// ui keeps the live caret in `w.eph` and only reports it through a FieldChange when the text changes, so after
 /// arrow keys or a click the app's `TextField.selection` is stale. Copy the live one onto the matching line field.
+/// True while the scene's focused node is a text field with a live caret (filter, search, New, editor lines).
+/// Called before each draw and each update, so the tree keys are only bound when no field owns the keyboard.
+pub fn sync_focus(mut s: State, w: ui.Scene<Msg>) {
+    s.field_focus = false
+    if w.eph.caret is .Some(c) { if c.field == w.eph.focus { s.field_focus = true } }
+}
+
 pub fn sync_live(mut s: State, w: ui.Scene<Msg>) {
+    sync_focus(mut s, w)
     if !s.act { return }
     for j in 0u64..s.lines.len() {
         let id = line_id(j)
@@ -486,6 +499,7 @@ pub fn do_open(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Cloc
     s.note = n
     s.has_note = true
     s.cur = path.clone()
+    s.tree_sel = path.clone()
     expand_ancestors(mut s, path.clone())
     s.reset_edit()
     s.shown = page_blocks()
@@ -521,22 +535,96 @@ pub fn request_open(mut s: State, path: str) needs { std.sys.Fs, std.sys.Clock }
     if s.dirty() { s.pend = .Open; s.pend_path = path.clone(); s.pend_hit = false } else { let _ = do_visit(mut s, path.clone()) }
 }
 
-/// Leaves of the sidebar tree as currently shown (respects the filter and collapsed folders).
-pub fn leaf_paths(s: State) -> Vec<str> {
-    let out: Vec<str> = []
-    for r in tree_rows(s) { if !r.folder { out.push(r.path.clone()) } }
-    out
+/// True while the sidebar filter is non-empty (every shown folder is forced open, so folders cannot collapse).
+pub fn filtering(s: State) -> bool { norm_query(s.filter.clone()).len() > 0u64 }
+
+/// Index of the sidebar cursor in `rows`: `tree_sel`, else the open note's row, else `rows.len()` (no cursor).
+pub fn cursor_ix(s: State, rows: Vec<TRow>) -> u64 {
+    let at: u64 = rows.len()
+    if s.tree_sel.len() > 0u64 { for i in 0u64..rows.len() { if rows[i].path == s.tree_sel { at = i } } }
+    if at == rows.len() && s.has_note { for i in 0u64..rows.len() { if !rows[i].folder && rows[i].path == s.cur { at = i } } }
+    at
 }
 
-/// Previous (`next == false`) or next visible leaf; first/last when the current note is not in the list.
-pub fn step_target(s: State, next: bool) -> Option<str> {
-    let leaves: Vec<str> = leaf_paths(s)
-    if leaves.len() == 0u64 { return .None }
-    let at: u64 = leaves.len()
-    if s.has_note { for i in 0u64..leaves.len() { if leaves[i] == s.cur { at = i } } }
-    if at == leaves.len() { return .Some(if next { leaves[0u64].clone() } else { leaves[leaves.len() - 1u64].clone() }) }
-    if next { if at + 1u64 < leaves.len() { return .Some(leaves[at + 1u64].clone()) } } else { if at > 0u64 { return .Some(leaves[at - 1u64].clone()) } }
-    .None
+/// Put the cursor on `r`; a note that is not already open opens through the unsaved-changes guard.
+priv fn land(mut s: State, r: TRow) needs { std.sys.Fs, std.sys.Clock } {
+    s.tree_sel = r.path.clone()
+    if !r.folder && !(s.has_note && s.cur == r.path) { request_open(mut s, r.path.clone()) }
+}
+
+/// Cursor to the previous or next visible row (folders included, no wrap); first/last when there is no cursor.
+priv fn nav_step(mut s: State, next: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let rows: Vec<TRow> = tree_rows(s)
+    if rows.len() == 0u64 { return }
+    let at: u64 = cursor_ix(s, rows)
+    let to: u64 = rows.len()
+    if at == rows.len() { to = if next { 0u64 } else { rows.len() - 1u64 } }
+    else if next { if at + 1u64 < rows.len() { to = at + 1u64 } }
+    else { if at > 0u64 { to = at - 1u64 } }
+    if to < rows.len() { land(mut s, rows[to].clone()) }
+}
+
+priv fn parent_of(p: str) -> str {
+    let segs: Vec<str> = path_segs(p)
+    let acc: str = ""
+    for d in 0u64..segs.len() - 1u64 { acc = if d == 0u64 { segs[d].clone() } else { "${acc}/${segs[d]}" } }
+    acc
+}
+
+priv fn set_open(mut s: State, p: str, want: bool) {
+    let keep: Vec<str> = []
+    for q in s.open { if q != p { keep.push(q.clone()) } }
+    if want { keep.push(p.clone()) }
+    s.open = keep
+}
+
+/// Expand `p` and every folder below it.
+priv fn expand_all(mut s: State, p: str) {
+    set_open(mut s, p.clone(), true)
+    let pre: str = "${p}/"
+    let files: Vec<str> = s.files.clone()
+    for f in files {
+        if f.starts_with(pre) {
+            let segs: Vec<str> = path_segs(f.clone())
+            let acc: str = ""
+            for d in 0u64..segs.len() - 1u64 {
+                acc = if d == 0u64 { segs[d].clone() } else { "${acc}/${segs[d]}" }
+                if acc.len() > p.len() { set_open(mut s, acc.clone(), true) }
+            }
+        }
+    }
+}
+
+/// Collapse `p` (and, with `all`, every folder below it). The cursor lands on `p`.
+priv fn collapse(mut s: State, p: str, all: bool) {
+    let pre: str = "${p}/"
+    let keep: Vec<str> = []
+    for q in s.open { if q != p && !(all && q.starts_with(pre)) { keep.push(q.clone()) } }
+    s.open = keep
+    s.tree_sel = p.clone()
+}
+
+/// Right: expand a collapsed folder, or step into an expanded one (first child). With `all`: expand the whole subtree.
+priv fn nav_right(mut s: State, all: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let rows: Vec<TRow> = tree_rows(s)
+    let at: u64 = cursor_ix(s, rows)
+    if at == rows.len() || !rows[at].folder { return }
+    let r: TRow = rows[at].clone()
+    if all { expand_all(mut s, r.path.clone()); s.tree_sel = r.path.clone(); return }
+    if !r.open { set_open(mut s, r.path.clone(), true); s.tree_sel = r.path.clone(); return }
+    if at + 1u64 < rows.len() && rows[at + 1u64].depth > r.depth { land(mut s, rows[at + 1u64].clone()) }
+}
+
+/// Left: collapse an expanded folder, else move to the parent folder. With `all`: collapse the whole subtree (folders only).
+priv fn nav_left(mut s: State, all: bool) {
+    let rows: Vec<TRow> = tree_rows(s)
+    let at: u64 = cursor_ix(s, rows)
+    if at == rows.len() { return }
+    let r: TRow = rows[at].clone()
+    if all && !r.folder { return }
+    if r.folder && !filtering(s) && (r.open || all) { collapse(mut s, r.path.clone(), all); return }
+    let up: str = parent_of(r.path.clone())
+    if up.len() > 0u64 { for i in 0u64..rows.len() { if rows[i].folder && rows[i].path == up { s.tree_sel = up.clone() } } }
 }
 
 /// Back (`fwd == false`) or forward through visited notes, without adding entries.
@@ -557,6 +645,7 @@ pub fn do_create(mut s: State, name: str) -> bool needs { std.sys.Fs } {
     s.note = n
     s.has_note = true
     s.cur = name.clone()
+    s.tree_sel = name.clone()
     expand_ancestors(mut s, name.clone())
     s.reset_edit()
     s.shown = page_blocks()
@@ -667,6 +756,7 @@ pub fn is_pure(m: Msg) -> bool {
         .SearchToggle => true
         .ProblemsToggle => true
         .SearchClose => true
+        .TreeEnter => true
         .Search(_) => true
         _ => false
     }
@@ -685,7 +775,10 @@ pub fn update_pure(mut s: State, move msg: Msg) {
         .Filter(t) => { s.filter = t; s.fin = true }
         .NewToggle => { s.new_open = !s.new_open; if s.new_open { s.side_open = true }; s.new_err = "" }
         .NewName(t) => { s.new_name = t; s.new_err = ""; s.fin = true }
-        .GuardCancel => { s.pend = .None; s.pend_path = ""; s.pend_hit = false }
+        .GuardCancel => {
+            if s.pend is .Open && s.has_note { s.tree_sel = s.cur.clone() }
+            s.pend = .None; s.pend_path = ""; s.pend_hit = false
+        }
         .More => { s.shown = s.shown + page_blocks() }
         .Undo => {
             let ch: bool = State.commit_quiet(mut s)
@@ -696,7 +789,8 @@ pub fn update_pure(mut s: State, move msg: Msg) {
             if s.has_note && s.note.redo_edit() { s.rerender(); s.reindex(); s.status = "" } else { if ch { s.rerender(); s.reindex() }; s.status = "Nothing to redo" }
         }
         .Missing(name) => { s.status = "Target note not found: ${name}" }
-        .Toggle(p) => {
+                .Toggle(p) => {
+            s.tree_sel = p.clone()
             let at: u64 = s.open.len()
             for i in 0u64..s.open.len() { if s.open[i] == p { at = i } }
             if at < s.open.len() {
@@ -717,6 +811,12 @@ pub fn update_pure(mut s: State, move msg: Msg) {
             if s.problems { s.problems = false } else { s.problems = true; s.relint_if_stale(); s.searching = false; s.query = ""; s.hits = []; s.side_open = true; s.new_open = false; s.fin = false; s.foc_req = 3u8 }
         }
         .SearchClose => { s.searching = false; s.query = ""; s.hits = []; s.fin = false; s.foc_req = 3u8 }
+        .TreeEnter => {
+            if s.field_focus { return }
+            let rows: Vec<TRow> = tree_rows(s)
+            let at: u64 = cursor_ix(s, rows)
+            if at < rows.len() && rows[at].folder && !filtering(s) { set_open(mut s, rows[at].path.clone(), !rows[at].open); s.tree_sel = rows[at].path.clone() }
+        }
         .Search(t) => { s.query = t; s.fin = true; s.run_search() }
         .NewKey => { s.side_open = true; s.new_open = true; s.new_err = ""; s.foc_req = 2u8 }
         .CloseReq => { if s.dirty() { s.pend = .Quit; s.pend_path = "" } else { s.quit = true } }
@@ -734,8 +834,10 @@ pub fn update(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
             request_open(mut s, path.clone())
             if s.pend is .Open { s.pend_hit = true; s.pend_off = off } else if s.has_note && s.cur == path { s.reveal(off) }
         }
-        .NavPrev => { if s.pend is .None { if step_target(s, false) is .Some(p) { request_open(mut s, p) } } }
-        .NavNext => { if s.pend is .None { if step_target(s, true) is .Some(p) { request_open(mut s, p) } } }
+        .NavPrev => { if s.pend is .None && !s.field_focus { nav_step(mut s, false) } }
+        .NavNext => { if s.pend is .None && !s.field_focus { nav_step(mut s, true) } }
+        .TreeLeft(all) => { if s.pend is .None && !s.field_focus { nav_left(mut s, all) } }
+        .TreeRight(all) => { if s.pend is .None && !s.field_focus { nav_right(mut s, all) } }
         .HistBack => { if s.pend is .None { hist_go(mut s, false) } }
         .HistFwd => { if s.pend is .None { hist_go(mut s, true) } }
         .Save => { if do_save(mut s) && !(s.pend is .None) { let _ = run_pending(mut s) } }

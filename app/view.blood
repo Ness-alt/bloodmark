@@ -4,7 +4,7 @@ pub struct Sty {
     root: ui.StyleId, top: ui.StyleId, side: ui.StyleId, main: ui.StyleId, title: ui.StyleId, brand: ui.StyleId, muted: ui.StyleId, dirty: ui.StyleId
     h1: ui.StyleId, h2: ui.StyleId, h3: ui.StyleId, h4: ui.StyleId, body: ui.StyleId, mono: ui.StyleId
     code: ui.StyleId, bar: ui.StyleId, quote: ui.StyleId, link: ui.StyleId, missing: ui.StyleId
-    file: ui.StyleId, file_on: ui.StyleId, btn: ui.StyleId, warn: ui.StyleId, err: ui.StyleId, rule: ui.StyleId
+    file: ui.StyleId, file_on: ui.StyleId, file_open: ui.StyleId, btn: ui.StyleId, warn: ui.StyleId, err: ui.StyleId, rule: ui.StyleId
     search: ui.StyleId, list: ui.StyleId, file_txt: ui.StyleId, file_on_txt: ui.StyleId
     front: ui.StyleId, fmono: ui.StyleId, edit: ui.StyleId, cap: ui.StyleId, thead: ui.StyleId, thc: ui.StyleId, crim: ui.StyleId, marker: ui.StyleId, sbar: ui.StyleId, sline: ui.StyleId, stxt: ui.StyleId, cbtn: ui.StyleId
     fld: ui.StyleId, pathm: ui.StyleId, tcell: ui.StyleId
@@ -66,6 +66,7 @@ pub fn make_styles(mut v: ui.View<Msg>, th: Theme, dim: bool) -> Sty {
         missing: v.style(ui.Style { color: .Some(red), bg: .Some(surf), radius: 10.0, border_w: 1.0, border: .Some(miss_edge), pad: ui.Insets.all(4.0), font: uif })
         file: v.style(ui.Style { color: .Some(fg), hover_bg: .Some(hover), radius: 0.0, pad: ui.Insets.xy(6.0, 5.0), font: uif })
         file_on: v.style(ui.Style { bg: .Some(sel), color: .Some(fg), hover_bg: .Some(sel), radius: 0.0, pad: ui.Insets.xy(6.0, 5.0), font: uisf })
+        file_open: v.style(ui.Style { bg: .Some(hover), color: .Some(fg), hover_bg: .Some(hover), radius: 0.0, pad: ui.Insets.xy(6.0, 5.0), font: uisf })
         file_txt: v.style(ui.Style { color: .Some(fg), font: uif })
         file_on_txt: v.style(ui.Style { color: .Some(fg), font: uisf })
         btn: v.style(btn)
@@ -330,34 +331,53 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, s: State, st: Sty) {
         }
         v.scroll("files", ui.Box { h: .Fill, style: st.list }) { mut v =>
             let rows: Vec<TRow> = tree_rows(s)
+            let cur_ix: u64 = cursor_ix(s, rows)
             for i in 0u64..rows.len() {
                 let r: TRow = rows[i].clone()
                 let label: str = ellipsize(r.label.clone(), row_budget(r.depth, r.folder))
+                let at: bool = i == cur_ix
                 // The row itself is the control; ui's derived naming does not fire for it, so the name (without glyph or
                 // indent) is set explicitly as the a11y value via describe. Indent is a spacer rect, the disclosure triangle is decorative text.
+                // The cursor row gets the sel surface plus a crimson bar; the open note, when the cursor is elsewhere, only the hover surface.
                 if r.folder {
-                    v.row("f${i}", ui.Box { h: .Hug, align: .Center, style: st.file }) { mut v =>
-                        v.on_click(Msg.Toggle(r.path.clone()))
-                        v.describe(if r.open { ui.EXPANDED } else { 0u8 }, r.label.clone())
-                        sidebar_name(mut v, st, r.depth, if r.open { "\u{25BE} " } else { "\u{25B8} " }, label, st.file_txt)
-                    }
-                } else {
-                    let on: bool = s.has_note && r.path == s.cur
-                    if on {
+                    let fl: u8 = if r.open { ui.EXPANDED } else { 0u8 }
+                    let glyph: str = if r.open { "\u{25BE} " } else { "\u{25B8} " }
+                    if at {
                         v.row("f${i}", ui.Box {}) { mut v =>
                             v.rect("acc", ui.Box { w: .Fixed(2.0), h: .Fill, style: st.crim })
                             v.row("b", ui.Box { h: .Hug, align: .Center, style: st.file_on }) { mut v =>
-                                v.on_click(Msg.Open(r.path.clone()))
-                                v.describe(ui.SELECTED, r.label.clone())
-                                sidebar_name(mut v, st, r.depth, "", label, st.file_on_txt)
+                                v.on_click(Msg.Toggle(r.path.clone()))
+                                v.describe(fl | ui.SELECTED, r.label.clone())
+                                sidebar_name(mut v, st, r.depth, glyph, label, st.file_on_txt)
                             }
                         }
                     } else {
                         v.row("f${i}", ui.Box { h: .Hug, align: .Center, style: st.file }) { mut v =>
-                            v.on_click(Msg.Open(r.path.clone()))
-                            v.describe(0u8, r.label.clone())
-                            sidebar_name(mut v, st, r.depth, "", label, st.file_txt)
+                            v.on_click(Msg.Toggle(r.path.clone()))
+                            v.describe(fl, r.label.clone())
+                            sidebar_name(mut v, st, r.depth, glyph, label, st.file_txt)
                         }
+                    }
+                } else if at {
+                    v.row("f${i}", ui.Box {}) { mut v =>
+                        v.rect("acc", ui.Box { w: .Fixed(2.0), h: .Fill, style: st.crim })
+                        v.row("b", ui.Box { h: .Hug, align: .Center, style: st.file_on }) { mut v =>
+                            v.on_click(Msg.Open(r.path.clone()))
+                            v.describe(ui.SELECTED, r.label.clone())
+                            sidebar_name(mut v, st, r.depth, "", label, st.file_on_txt)
+                        }
+                    }
+                } else if s.has_note && r.path == s.cur {
+                    v.row("f${i}", ui.Box { h: .Hug, align: .Center, style: st.file_open }) { mut v =>
+                        v.on_click(Msg.Open(r.path.clone()))
+                        v.describe(0u8, r.label.clone())
+                        sidebar_name(mut v, st, r.depth, "", label, st.file_on_txt)
+                    }
+                } else {
+                    v.row("f${i}", ui.Box { h: .Hug, align: .Center, style: st.file }) { mut v =>
+                        v.on_click(Msg.Open(r.path.clone()))
+                        v.describe(0u8, r.label.clone())
+                        sidebar_name(mut v, st, r.depth, "", label, st.file_txt)
                     }
                 }
             }
@@ -399,6 +419,8 @@ pub fn ellipsize(s: str, max: u64) -> str {
 
 /// x where the note title and the body text start: brand block (260 or 190) + title pad, equal to the main pane's left pad.
 pub fn body_x(side_open: bool) -> f32 { if side_open { 293.0 } else { 224.0 } }
+/// Wordmark left edge: 78px traffic-light clearance + 14px gap, left-aligned beside the window buttons.
+pub fn wordmark_x() -> f32 { 92.0 }
 pub fn brand_w(side_open: bool) -> f32 { if side_open { 260.0 } else { 190.0 } }
 /// Width of the right button group plus its 16px margin (6 buttons, 7.8px/char at 13px, theme button fixed at theme_w).
 pub fn tb_w() -> f32 { 394.0 }
@@ -410,7 +432,7 @@ priv fn draw_top(mut v: ui.View<Msg>, s: State, st: Sty) {
     let room: f32 = vw - body_x(s.side_open) - tb_w() - 8.0
     let budget: u64 = if room < 70.0 { 8u64 } else { (room / 8.4).to_u64() }
     v.row("top", ui.Box { h: .Fixed(top_h()), align: .Center, style: st.top }) { mut v =>
-        v.row("brandw", ui.Box { w: .Fixed(brand_w(s.side_open)), h: .Fill, align: .Center, pad: ui.Insets { left: 78.0 } }) { mut v =>
+        v.row("brandw", ui.Box { w: .Fixed(brand_w(s.side_open)), h: .Fill, align: .Center, pad: ui.Insets { left: wordmark_x() } }) { mut v =>
             v.text("brand", st.name.clone(), st.brand)
         }
         v.row("tt", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: body_x(s.side_open) - brand_w(s.side_open) } }) { mut v =>
@@ -554,9 +576,16 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     for ch in [116u32, 84u32] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, Msg.ToggleTheme) }
     v.key(.Char { ch: 91u32 }, ui.Mods { cmd: true }, Msg.HistBack)
     v.key(.Char { ch: 93u32 }, ui.Mods { cmd: true }, Msg.HistFwd)
-    if !s.act && !s.new_open && s.pend is .None {
+    if !s.act && !s.new_open && !s.searching && !s.problems && s.pend is .None {
         v.key(.Up, ui.Mods {}, Msg.NavPrev)
         v.key(.Down, ui.Mods {}, Msg.NavNext)
+        if !s.fin && !s.field_focus {
+            v.key(.Left, ui.Mods {}, Msg.TreeLeft(false))
+            v.key(.Right, ui.Mods {}, Msg.TreeRight(false))
+            v.key(.Left, ui.Mods { opt: true }, Msg.TreeLeft(true))
+            v.key(.Right, ui.Mods { opt: true }, Msg.TreeRight(true))
+            v.key(.Enter, ui.Mods {}, Msg.TreeEnter)
+        }
     }
     if s.act && !s.fin && !s.new_open && s.pend is .None && s.foc < s.lines.len() {
         let nm = ui.Mods {}

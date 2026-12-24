@@ -15,7 +15,7 @@ priv fn make_dirty(mut s: State) {
     assert s.dirty()
 }
 
-test "NV Down/Up step through visible leaves (collapsed folders hidden), no wrap" {
+test "NV Down/Up step through visible rows (a collapsed folder is one row that only selects), no wrap" {
     provide { std.sys.MemFs, std.sys.Clock.Live } {
         let s = nav_vault()?
         update(mut s, Msg.NavNext)
@@ -23,7 +23,11 @@ test "NV Down/Up step through visible leaves (collapsed folders hidden), no wrap
         update(mut s, Msg.NavNext)
         assert s.cur == "b.md"
         update(mut s, Msg.NavNext)
-        assert s.cur == "b.md"
+        assert s.cur == "b.md" && s.tree_sel == "sub"
+        update(mut s, Msg.NavNext)
+        assert s.cur == "b.md" && s.tree_sel == "sub"
+        update(mut s, Msg.NavPrev)
+        assert s.cur == "b.md" && s.tree_sel == "b.md"
         update(mut s, Msg.NavPrev)
         assert s.cur == "a.md"
         update(mut s, Msg.NavPrev)
@@ -36,6 +40,8 @@ test "NV with a filter only filtered leaves are visited and their folders expand
         let s = nav_vault()?
         update(mut s, Msg.Open("a.md"))
         update(mut s, Msg.Filter("sub/"))
+        update(mut s, Msg.NavNext)
+        assert s.tree_sel == "sub" && s.cur == "a.md"
         update(mut s, Msg.NavNext)
         assert s.cur == "sub/c.md"
         update(mut s, Msg.NavNext)
