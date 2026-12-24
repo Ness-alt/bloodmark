@@ -6,11 +6,11 @@ pub struct Sty {
     code: ui.StyleId, bar: ui.StyleId, quote: ui.StyleId, link: ui.StyleId, missing: ui.StyleId
     file: ui.StyleId, file_on: ui.StyleId, file_open: ui.StyleId, btn: ui.StyleId, warn: ui.StyleId, err: ui.StyleId, rule: ui.StyleId
     search: ui.StyleId, list: ui.StyleId, file_txt: ui.StyleId, file_on_txt: ui.StyleId
-    front: ui.StyleId, fmono: ui.StyleId, edit: ui.StyleId, cap: ui.StyleId, thead: ui.StyleId, thc: ui.StyleId, crim: ui.StyleId, marker: ui.StyleId, sbar: ui.StyleId, sline: ui.StyleId, stxt: ui.StyleId, cbtn: ui.StyleId
+    front: ui.StyleId, fmono: ui.StyleId, cap: ui.StyleId, thead: ui.StyleId, thc: ui.StyleId, crim: ui.StyleId, marker: ui.StyleId, sbar: ui.StyleId, sline: ui.StyleId, stxt: ui.StyleId, cbtn: ui.StyleId
     fld: ui.StyleId, pathm: ui.StyleId, chipt: ui.StyleId, misst: ui.StyleId, tcell: ui.StyleId, ibtn: ui.StyleId
     h5: ui.StyleId, h6: ui.StyleId, soft: ui.StyleId, capsoft: ui.StyleId, splash: ui.StyleId, tagline: ui.StyleId
     uif: ui.Font, edf: ui.Font
-    ink: ui.Color, ink_hi: ui.Color
+    ink: ui.Color
 }
 
 /// Every style, built once per frame. Every radius is 0 except the sidebar search field (a pill, `pill_r`).
@@ -83,7 +83,6 @@ pub fn make_styles(mut v: ui.View<Msg>) -> Sty {
         list: v.style(ui.Style { bg: .Some(bg3), border_w: 1.0, border: .Some(ui1), pad: ui.Insets.all(4.0), clip_children: true })
         front: v.style(ui.Style { bg: .Some(bg3), pad: ui.Insets.xy(10.0, 8.0) })
         fmono: v.style(ui.Style { pad: ui.Insets.all(0.0), color: .Some(tx4), font: monf })
-        edit: v.style(ui.Style { bg: .Some(bg3), border_w: 1.0, border: .Some(ui1), pad: ui.Insets.all(8.0) })
         cap: v.style(ui.Style { color: .Some(tx2), font: ui.Font.sized(cap_sz(), face_omono()) })
         capsoft: v.style(ui.Style { color: .Some(tx4), font: ui.Font.sized(cap_sz(), face_omono()) })
         thead: v.style(ui.Style { bg: .Some(ui1) })
@@ -97,7 +96,6 @@ pub fn make_styles(mut v: ui.View<Msg>) -> Sty {
         ibtn: v.style(ui.Style { hover_bg: .Some(ui2) })
         fld: v.style(ui.Style { bg: .Some(bg3), color: .Some(tx1), pad: ui.Insets.xy(2.0, 4.0), font: uif })
         ink: tx2
-        ink_hi: tx1
     }
 }
 

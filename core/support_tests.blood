@@ -1,0 +1,78 @@
+namespace core
+
+// Test-only helpers (not part of the production API; bandage flags unused exports otherwise).
+
+/// Copy of block `i`'s raw bytes (empty if out of range).
+pub fn Note.block_text(n: Note, i: u64) -> str {
+    if i >= n.spans.len() { return "" }
+    let sp: BlockSpan = n.spans[i]
+    let t: str = n.text[sp.start..sp.end]
+    t
+}
+
+/// Structural invariant: spans are contiguous from 0 to `text.len()`, `start <= body_end <= end`, on
+/// char boundaries, there is at least one, and the active index is in range.
+pub fn Note.check(n: Note) -> bool {
+    if n.spans.len() == 0u64 { return false }
+    let at: u64 = 0u64
+    for i in 0u64..n.spans.len() {
+        let sp: BlockSpan = n.spans[i]
+        if sp.start != at || sp.end < sp.start { return false }
+        if sp.body_end < sp.start || sp.body_end > sp.end { return false }
+        if !n.text.is_char_boundary(sp.end) || !n.text.is_char_boundary(sp.body_end) { return false }
+        at = sp.end
+    }
+    if at != n.text.len() { return false }
+    if n.active is .Some(a) && a >= n.spans.len() { return false }
+    n.joined() == n.text
+}
+
+/// Replace the active block's bytes (including its trailing blank lines) with `new_text`.
+/// Spans stay stable while editing; one undo entry; sets dirty. False if nothing is active.
+pub fn Note.edit_active_block(mut n: Note, new_text: str) -> bool {
+    let .Some(i) = n.active else { return false }
+    let sp: BlockSpan = n.spans[i]
+    replace_in_active(mut n, i, sp.start, sp.end - sp.start, new_text)
+    true
+}
+
+/// Move the active block to the next block. False (and stays put) at the last block or if inactive.
+pub fn Note.move_next_block(mut n: Note) -> bool {
+    let .Some(i) = n.active else { return false }
+    let start: u64 = n.spans[i].start
+    n.deactivate_block()
+    let idx: u64 = n.block_at(start)
+    if idx + 1u64 < n.spans.len() {
+        n.active = .Some(idx + 1u64)
+        return true
+    }
+    n.active = .Some(idx)
+    false
+}
+
+/// Move the active block to the previous block. False (and stays put) at the first block or if inactive.
+pub fn Note.move_prev_block(mut n: Note) -> bool {
+    let .Some(i) = n.active else { return false }
+    let start: u64 = n.spans[i].start
+    n.deactivate_block()
+    let idx: u64 = n.block_at(start)
+    if idx > 0u64 {
+        n.active = .Some(idx - 1u64)
+        return true
+    }
+    n.active = .Some(idx)
+    false
+}
+
+/// Forward links of `path` in source order (empty if the note is unknown).
+pub fn forward_links(ix: Index, path: str) -> Vec<FwdLink> {
+    let i: u64 = index_of_path(ix, path)
+    if i < ix.paths.len() { ix.fwd[i].clone() } else { [] }
+}
+
+
+/// All problems in the vault, ordered by path then offset (`lint_with` without a memo).
+fn lint(ix: Index) -> Vec<LintIssue> {
+    let (out, _m) = lint_with(ix, LintMemo.new())
+    out
+}

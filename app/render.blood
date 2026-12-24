@@ -176,10 +176,7 @@ priv fn front_lines(body: str, block: u64, mut out: Vec<RLine>) {
     }
 }
 
-/// Parse block `src` with `md.parse_events` and append its display lines to `out`.
-pub fn render_block(src: str, block: u64, files: Vec<str>, mut out: Vec<RLine>) { render_block_in(src, block, files, "", mut out) }
-
-/// `render_block` for a note at vault path `cur` (markdown links resolve against its folder).
+/// Parse block `src` (of a note at vault path `cur`; markdown links resolve against its folder) with `md.parse_events` and append its display lines to `out`.
 pub fn render_block_in(src: str, block: u64, files: Vec<str>, cur: str, mut out: Vec<RLine>) {
     let qd: u64 = 0u64
     let bullet: bool = false
@@ -230,10 +227,7 @@ pub fn render_block_in(src: str, block: u64, files: Vec<str>, cur: str, mut out:
     })
 }
 
-/// Display lines for every block of `n`. A block that yields no line still gets an empty Para line so it can be clicked later.
-pub fn render_note(n: core.Note, files: Vec<str>) -> Vec<RLine> { render_note_in(n, files, "") }
-
-/// `render_note` for the note at vault path `cur`.
+/// Display lines for every block of `n` (the note at vault path `cur`). A block that yields no line still gets an empty Para line so it can be clicked later.
 pub fn render_note_in(n: core.Note, files: Vec<str>, cur: str) -> Vec<RLine> {
     let out: Vec<RLine> = []
     for i in 0u64..n.block_count() { render_one_in(n, i, files, cur, mut out) }
@@ -241,8 +235,6 @@ pub fn render_note_in(n: core.Note, files: Vec<str>, cur: str) -> Vec<RLine> {
 }
 
 /// Display lines of block `i` (never empty).
-pub fn render_one(n: core.Note, i: u64, files: Vec<str>, mut out: Vec<RLine>) { render_one_in(n, i, files, "", mut out) }
-
 pub fn render_one_in(n: core.Note, i: u64, files: Vec<str>, cur: str, mut out: Vec<RLine>) {
     let before: u64 = out.len()
     if n.span(i) is .Some(sp) && sp.kind == core.BlockKind.Frontmatter {
@@ -252,23 +244,4 @@ pub fn render_one_in(n: core.Note, i: u64, files: Vec<str>, cur: str, mut out: V
         render_block_in(n.block_body(i), i, files, cur, mut out)
     }
     if out.len() == before { out.push(RLine { block: i, kind: .Para, level: 0u8, quote: 0u8, text: "", links: [] }) }
-}
-
-/// Note title: frontmatter `title:`, else the first H1, else the filename stem.
-pub fn doc_title(rl: Vec<RLine>, cur: str) -> str {
-    for ln in rl {
-        if ln.kind is .Front && ln.text.starts_with("title:") {
-            let v: view str = ln.text[6u64..ln.text.len()]
-            let t: str = trim_ws(v.to_owned())
-            if t.len() >= 2u64 && (t.byte(0u64) == '"' || t.byte(0u64) == '\'') && t.byte(t.len() - 1u64) == t.byte(0u64) {
-                let q: view str = t[1u64..t.len() - 1u64]
-                t = q.to_owned()
-            }
-            if t.len() > 0u64 { return t }
-        }
-    }
-    for ln in rl {
-        if ln.kind is .Heading && ln.level == 1u8 && ln.text.len() > 0u64 { return ln.text.clone() }
-    }
-    core.path_stem(core.path_base(cur))
 }

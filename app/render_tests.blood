@@ -2,7 +2,7 @@ namespace app
 
 test "P1 GFM table renders as a header row plus body rows with the separator dropped" {
     let out: Vec<RLine> = []
-    render_block("| a | b \\| c |\n|---|:-:|\n| 1 | 2 |\n| x | y |\n", 0u64, [], mut out)
+    render_block_in("| a | b \\| c |\n|---|:-:|\n| 1 | 2 |\n| x | y |\n", 0u64, [], "", mut out)
     assert out.len() == 3u64
     assert out[0u64].kind is .Table && out[0u64].level == 1u8
     assert out[1u64].kind is .Table && out[1u64].level == 0u8
@@ -18,7 +18,7 @@ test "P1 GFM table renders as a header row plus body rows with the separator dro
 
 test "P2 frontmatter renders as key: value strip lines" {
     let n: core.Note = core.Note.new("---\ntitle: x\ntags: [a]\n---\n# H\n")
-    let rl: Vec<RLine> = render_note(n, [])
+    let rl: Vec<RLine> = render_note_in(n, [], "")
     assert rl.len() == 3u64
     assert rl[0u64].kind is .Front && rl[0u64].text == "title: x"
     assert rl[1u64].kind is .Front && rl[1u64].text == "tags: [a]"
@@ -62,7 +62,7 @@ test "P4 Msg.Activate through update mounts the block (is_pure routing)" {
 
 test "TK task items render as Task lines with the checked state in level; plain bullets stay Bullet" {
     let out: Vec<RLine> = []
-    render_block("- [ ] open\n- [x] done\n- [X] done too\n- plain\n", 0u64, [], mut out)
+    render_block_in("- [ ] open\n- [x] done\n- [X] done too\n- plain\n", 0u64, [], "", mut out)
     assert out.len() == 4u64
     assert out[0u64].kind is .Task && out[0u64].level == 0u8 && out[0u64].text == "open"
     assert out[1u64].kind is .Task && out[1u64].level == 1u8 && out[1u64].text == "done"

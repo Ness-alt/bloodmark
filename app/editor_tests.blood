@@ -299,3 +299,22 @@ test "doc_title: frontmatter title, else first H1, else filename stem" {
         assert doc_title(s.rl.clone(), s.cur.clone()) == "plain_note"
     }
 }
+
+/// Note title: frontmatter `title:`, else the first H1, else the filename stem.
+priv fn doc_title(rl: Vec<RLine>, cur: str) -> str {
+    for ln in rl {
+        if ln.kind is .Front && ln.text.starts_with("title:") {
+            let v: view str = ln.text[6u64..ln.text.len()]
+            let t: str = trim_ws(v.to_owned())
+            if t.len() >= 2u64 && (t.byte(0u64) == '"' || t.byte(0u64) == '\'') && t.byte(t.len() - 1u64) == t.byte(0u64) {
+                let q: view str = t[1u64..t.len() - 1u64]
+                t = q.to_owned()
+            }
+            if t.len() > 0u64 { return t }
+        }
+    }
+    for ln in rl {
+        if ln.kind is .Heading && ln.level == 1u8 && ln.text.len() > 0u64 { return ln.text.clone() }
+    }
+    core.path_stem(core.path_base(cur))
+}

@@ -119,28 +119,24 @@ priv fn memo_at(m: LintMemo, path: str) -> u64 {
     if lo < m.paths.len() && m.paths[lo] == path { lo } else { m.paths.len() }
 }
 
-/// All problems in the vault, ordered by path then offset.
-/// - BrokenLink: a wikilink target that resolves to no note.
-/// - BadFragment: `[[note#Heading]]` / `[[#Heading]]` where the note has no such heading (case-insensitive, trimmed).
-/// - DuplicateTitle: notes sharing an H1 (case-insensitive) or a filename stem across folders (makes `[[stem]]` ambiguous).
-pub fn lint(ix: Index) -> Vec<LintIssue> {
-    let (out, _m) = lint_with(ix, LintMemo.new())
-    out
-}
-
-/// `lint` that reuses (and returns) the heading memo: identical text for a path skips the markdown parse.
-pub fn lint_with(ix: Index, memo: LintMemo) -> (Vec<LintIssue>, LintMemo) {
-    let n: u64 = ix.paths.len()
+/// Parsed headings per note, re-parsing only the notes whose text differs from `memo`.
+priv fn lint_heads(ix: Index, memo: LintMemo) -> Vec<Vec<Head>> {
     let heads: Vec<Vec<Head>> = []
-    for k in 0u64..n {
+    for k in 0u64..ix.paths.len() {
         let at: u64 = memo_at(memo, ix.paths[k].clone())
         if at < memo.paths.len() && memo.texts[at] == ix.texts[k] { heads.push(memo.heads[at].clone()) } else { heads.push(headings(ix.texts[k].clone())) }
     }
-    let next: LintMemo = LintMemo { paths: ix.paths.clone(), texts: ix.texts.clone(), heads: heads.clone() }
+    heads
+}
+
+/// Everything the checks share besides the index: its headings, lowercased filename stems, lowercased H1 per note and its offset.
+priv struct LintCx { heads: Vec<Vec<Head>>, stems: Vec<str>, titles: Vec<str>, title_at: Vec<u64> }
+
+priv fn lint_cx(ix: Index, move heads: Vec<Vec<Head>>) -> LintCx {
     let stems: Vec<str> = []
     let titles: Vec<str> = []
     let title_at: Vec<u64> = []
-    for k in 0u64..n {
+    for k in 0u64..ix.paths.len() {
         stems.push(std.text.lower(path_stem(ix.paths[k].clone())))
         let t: str = ""
         let at: u64 = 0u64
@@ -148,54 +144,122 @@ pub fn lint_with(ix: Index, memo: LintMemo) -> (Vec<LintIssue>, LintMemo) {
         titles.push(t)
         title_at.push(at)
     }
-    let by_path: Vec<str> = ix.paths.clone()
-    let out: Vec<LintIssue> = []
-    for i in 0u64..n {
-        let path: str = ix.paths[i].clone()
-        let text: str = ix.texts[i].clone()
-        let mine: Vec<LintIssue> = []
-        let seen_off: u64 = 0u64
-        let seen_line: u64 = 1u64
-        for l in ix.fwd[i].clone() {
-            let ln: u64 = line_from(text.clone(), seen_off, seen_line, l.offset)
-            seen_off = l.offset
-            seen_line = ln
-            let eol: u64 = l.offset
-            while eol < text.len() && text.byte(eol) != '\n' { eol = eol + 1u64 }
-            let sv: view str = text[l.offset..eol]
-            let ws: Vec<WikiLink> = find_wikilinks(sv.to_owned())
-            let frag: str = ""
-            if ws.len() > 0u64 && ws[0u64].has_heading {
-                let hv: view str = sv[ws[0u64].heading_start..ws[0u64].heading_end]
-                frag = std.text.trim(hv.to_owned())
-            }
-            let self_link: bool = l.target.len() == 0u64
-            if !self_link && l.path.len() == 0u64 {
-                insert_sorted(mut mine, LintIssue { path: path.clone(), offset: l.offset, line: ln, kind: .BrokenLink, detail: l.target.clone() })
-                continue
-            }
-            if frag.len() == 0u64 || frag.byte(0u64) == '^' { continue }
-            let ti: u64 = i
-            if !self_link { for k in 0u64..n { if by_path[k] == l.path { ti = k; break } } }
-            if !has_heading(heads[ti].clone(), frag.clone()) {
-                insert_sorted(mut mine, LintIssue { path: path.clone(), offset: l.offset, line: ln, kind: .BadFragment, detail: "${l.target}#${frag}" })
-            }
-        }
-        if titles[i].len() > 0u64 {
-            let others: Vec<str> = []
-            for k in 0u64..n { if k != i && titles[k] == titles[i] { others.push(ix.paths[k].clone()) } }
-            if others.len() > 0u64 {
-                let ln: u64 = line_from(text.clone(), 0u64, 1u64, title_at[i])
-                insert_sorted(mut mine, LintIssue { path: path.clone(), offset: title_at[i], line: ln, kind: .DuplicateTitle, detail: "H1 also in ${join_paths(others, "")}" })
-            }
-        }
-        let same: Vec<str> = []
-        let base: str = path_base(stems[i].clone())
-        for k in 0u64..n { if k != i && path_base(stems[k].clone()) == base { same.push(ix.paths[k].clone()) } }
-        if same.len() > 0u64 {
-            insert_sorted(mut mine, LintIssue { path: path.clone(), offset: 0u64, line: 1u64, kind: .DuplicateTitle, detail: "stem \"${base}\" also in ${join_paths(same, "")}" })
-        }
-        for m in mine { out.push(m.clone()) }
+    LintCx { heads, stems, titles, title_at }
+}
+
+/// 1-based line of each link of note `i`, in link order.
+priv fn link_lines(text: str, links: Vec<FwdLink>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let seen_off: u64 = 0u64
+    let seen_line: u64 = 1u64
+    for l in links {
+        let ln: u64 = line_from(text.clone(), seen_off, seen_line, l.offset)
+        seen_off = l.offset
+        seen_line = ln
+        out.push(ln)
     }
+    out
+}
+
+/// The trimmed `#Heading` fragment of the wikilink at `offset` ("" when it has none).
+priv fn link_fragment(text: str, offset: u64) -> str {
+    let eol: u64 = offset
+    while eol < text.len() && text.byte(eol) != '\n' { eol = eol + 1u64 }
+    let sv: view str = text[offset..eol]
+    let ws: Vec<WikiLink> = find_wikilinks(sv.to_owned())
+    if ws.len() > 0u64 && ws[0u64].has_heading {
+        let hv: view str = sv[ws[0u64].heading_start..ws[0u64].heading_end]
+        return std.text.trim(hv.to_owned())
+    }
+    ""
+}
+
+/// Index of note `p`, or `dflt` when there is none.
+priv fn path_index(paths: Vec<str>, p: str, dflt: u64) -> u64 {
+    for k in 0u64..paths.len() { if paths[k] == p { return k } }
+    dflt
+}
+
+/// Check: a wikilink target that resolves to no note.
+priv fn check_broken_links(ix: Index, cx: LintCx, i: u64) -> Vec<LintIssue> {
+    let out: Vec<LintIssue> = []
+    let lines: Vec<u64> = link_lines(ix.texts[i].clone(), ix.fwd[i].clone())
+    let links: Vec<FwdLink> = ix.fwd[i].clone()
+    for q in 0u64..links.len() {
+        let l: FwdLink = links[q].clone()
+        if l.target.len() > 0u64 && l.path.len() == 0u64 {
+            out.push(LintIssue { path: ix.paths[i].clone(), offset: l.offset, line: lines[q], kind: .BrokenLink, detail: l.target.clone() })
+        }
+    }
+    out
+}
+
+/// Check: `[[note#Heading]]` / `[[#Heading]]` where the note has no such heading.
+priv fn check_bad_fragments(ix: Index, cx: LintCx, i: u64) -> Vec<LintIssue> {
+    let out: Vec<LintIssue> = []
+    let text: str = ix.texts[i].clone()
+    let links: Vec<FwdLink> = ix.fwd[i].clone()
+    let lines: Vec<u64> = link_lines(text.clone(), links.clone())
+    for q in 0u64..links.len() {
+        let l: FwdLink = links[q].clone()
+        let self_link: bool = l.target.len() == 0u64
+        if !self_link && l.path.len() == 0u64 { continue }
+        let frag: str = link_fragment(text.clone(), l.offset)
+        if frag.len() == 0u64 || frag.byte(0u64) == '^' { continue }
+        let ti: u64 = if self_link { i } else { path_index(ix.paths.clone(), l.path.clone(), i) }
+        if !has_heading(cx.heads[ti].clone(), frag.clone()) {
+            out.push(LintIssue { path: ix.paths[i].clone(), offset: l.offset, line: lines[q], kind: .BadFragment, detail: "${l.target}#${frag}" })
+        }
+    }
+    out
+}
+
+/// Check: another note shares this note's H1 (case-insensitive).
+priv fn check_duplicate_h1(ix: Index, cx: LintCx, i: u64) -> Vec<LintIssue> {
+    let out: Vec<LintIssue> = []
+    if cx.titles[i].len() == 0u64 { return out }
+    let others: Vec<str> = []
+    for k in 0u64..ix.paths.len() { if k != i && cx.titles[k] == cx.titles[i] { others.push(ix.paths[k].clone()) } }
+    if others.len() > 0u64 {
+        let ln: u64 = line_from(ix.texts[i].clone(), 0u64, 1u64, cx.title_at[i])
+        out.push(LintIssue { path: ix.paths[i].clone(), offset: cx.title_at[i], line: ln, kind: .DuplicateTitle, detail: "H1 also in ${join_paths(others, "")}" })
+    }
+    out
+}
+
+/// Check: another note in a different folder has the same filename stem (makes `[[stem]]` ambiguous).
+priv fn check_duplicate_stem(ix: Index, cx: LintCx, i: u64) -> Vec<LintIssue> {
+    let out: Vec<LintIssue> = []
+    let same: Vec<str> = []
+    let base: str = path_base(cx.stems[i].clone())
+    for k in 0u64..ix.paths.len() { if k != i && path_base(cx.stems[k].clone()) == base { same.push(ix.paths[k].clone()) } }
+    if same.len() > 0u64 {
+        out.push(LintIssue { path: ix.paths[i].clone(), offset: 0u64, line: 1u64, kind: .DuplicateTitle, detail: "stem \"${base}\" also in ${join_paths(same, "")}" })
+    }
+    out
+}
+
+/// Findings of every check for note `i`, merged into (offset, kind) order. Checks run in a fixed order, so findings
+/// with an identical (offset, kind) keep it.
+priv fn lint_note(ix: Index, cx: LintCx, i: u64) -> Vec<LintIssue> {
+    let mine: Vec<LintIssue> = []
+    for it in check_broken_links(ix, cx, i) { insert_sorted(mut mine, it.clone()) }
+    for it in check_bad_fragments(ix, cx, i) { insert_sorted(mut mine, it.clone()) }
+    for it in check_duplicate_h1(ix, cx, i) { insert_sorted(mut mine, it.clone()) }
+    for it in check_duplicate_stem(ix, cx, i) { insert_sorted(mut mine, it.clone()) }
+    mine
+}
+
+/// All problems in the vault, ordered by path then offset.
+/// - BrokenLink: a wikilink target that resolves to no note.
+/// - BadFragment: `[[note#Heading]]` / `[[#Heading]]` where the note has no such heading (case-insensitive, trimmed).
+/// - DuplicateTitle: notes sharing an H1 (case-insensitive) or a filename stem across folders (makes `[[stem]]` ambiguous).
+/// Reuses (and returns) the heading memo: identical text for a path skips the markdown parse.
+pub fn lint_with(ix: Index, memo: LintMemo) -> (Vec<LintIssue>, LintMemo) {
+    let heads: Vec<Vec<Head>> = lint_heads(ix.clone(), memo)
+    let next: LintMemo = LintMemo { paths: ix.paths.clone(), texts: ix.texts.clone(), heads: heads.clone() }
+    let cx: LintCx = lint_cx(ix, move heads)
+    let out: Vec<LintIssue> = []
+    for i in 0u64..ix.paths.len() { for m in lint_note(ix, cx, i) { out.push(m.clone()) } }
     (out, next)
 }

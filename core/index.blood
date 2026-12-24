@@ -261,12 +261,6 @@ pub fn Index.update(ix: Index, path: str, text: str) -> Index {
     Index { paths: ix.paths.clone(), texts, fwd, back }
 }
 
-/// Forward links of `path` in source order (empty if the note is unknown).
-pub fn forward_links(ix: Index, path: str) -> Vec<FwdLink> {
-    let i: u64 = index_of_path(ix, path)
-    if i < ix.paths.len() { ix.fwd[i].clone() } else { [] }
-}
-
 /// Backlinks to `path`, ordered by source path then offset (empty if unknown).
 pub fn backlinks(ix: Index, path: str) -> Vec<Backlink> {
     let i: u64 = index_of_path(ix, path)

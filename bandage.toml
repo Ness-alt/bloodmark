@@ -1,0 +1,31 @@
+# bandage (external dev tool, never a dependency): run `bandage` from the repo root. See DECISIONS.md D21.
+
+# Vendored third-party packages (D-note on vendoring, vendor/README.md): never edited, so nothing is reported in them.
+# What they use still counts as used.
+ignore = ["vendor/**"]
+
+# core is pure logic and must never depend on app.
+layers = ["app", "core"]
+
+[[boundary]]
+to = "nfd"
+only_from = ["core"]
+reason = "nfd normalisation is used by core search only"
+
+[[boundary]]
+to = "humanize"
+only_from = ["app"]
+reason = "humanize formats UI text only; core stays dependency-light"
+
+[[boundary]]
+to = "mrkdwn"
+# bandage cannot express "tests only" (an empty only_from is rejected), so this restricts it to core. It is
+# declared under core's test_deps, so a non-test use in core would also show as a bandage test-only-dependency
+# mismatch, and any use from app would be an unlisted-dependency error.
+only_from = ["core"]
+reason = "mrkdwn is a test-only oracle for core and must never be linked into the app"
+
+# Complexity: default limit (25) kept, but 30 existing functions exceed it and refactoring is out of scope,
+# so it is reported as a warning and does not fail the run.
+[rules]
+high-complexity = "warn"

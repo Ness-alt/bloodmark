@@ -89,3 +89,29 @@ test "lint: perf on the real vault, and its intentional broken link" {
         assert found
     }
 }
+
+priv fn golden_vault() -> Index {
+    build_index([
+        ("a.md", "# Twin\n\n[[b#Intro]] [[nope]] [[#Twin]] [[#gone]] [[x/dup#Top]] [[dup]]\n[[b#^blk]] [[b#missing]] [[b|alias]]\n"),
+        ("b.md", "# Bee\n\n## Intro\n"),
+        ("x/dup.md", "# TWIN\n\nSee [[a#Nope]] and [[ghost]]\n"),
+        ("y/dup.md", "---\ntitle: t\n---\n# Twin\n[[a]]\n"),
+        ("z/2024-01-01 dup.md", "no heading\n[[b#intro]] [[b#INTRO]]\n"),
+        ("empty.md", "")
+    ])
+}
+
+priv fn dump(r: Vec<LintIssue>) -> str {
+    let out: str = ""
+    for i in r { out.push("${i.path}|${i.offset}|${i.line}|${lint_kind_name(i.kind)}|${i.detail}\n") }
+    out
+}
+
+/// Recorded from the monolithic `lint_with` before it was split into one function per check.
+test "lint: full findings of a mixed vault are byte-stable (order, offsets, lines, details), with and without the memo" {
+    let want: str = "a.md|0|1|Duplicate title|H1 also in x/dup.md, y/dup.md\na.md|20|3|Broken link|nope\na.md|39|3|Bad heading|#gone\na.md|49|3|Bad heading|x/dup#Top\na.md|82|4|Bad heading|b#missing\nx/dup.md|0|1|Duplicate title|H1 also in a.md, y/dup.md\nx/dup.md|0|1|Duplicate title|stem \"dup\" also in y/dup.md\nx/dup.md|12|3|Bad heading|a#Nope\nx/dup.md|27|3|Broken link|ghost\ny/dup.md|0|1|Duplicate title|stem \"dup\" also in x/dup.md\ny/dup.md|17|4|Duplicate title|H1 also in a.md, x/dup.md\n"
+    let (r, m) = lint_with(golden_vault(), LintMemo.new())
+    assert dump(r) == want
+    let (r2, _m) = lint_with(golden_vault(), m)
+    assert dump(r2) == want
+}
