@@ -155,3 +155,18 @@ test "9d property: incremental spans after deactivate equal a full parse (incl. 
         ok
     }
 }
+
+/// Found by 9d on Blood 0.0.25: with the first block gone, a rule becomes line 1 and pairs with a later one as frontmatter.
+/// No marker is in the edited text and the closing line is outside the re-parsed window.
+test "9e deleting the first block so the note starts with --- re-derives frontmatter" {
+    let n: Note = Note.new("- x\n---\n# h\n\npara\n\n---\n# h\n")
+    assert n.spans[0u64].kind == BlockKind.List
+    assert n.activate_block(0u64)
+    n.edit_active_block("")
+    n.deactivate_block()
+    let full: Vec<BlockSpan> = compute_spans(n.text)
+    assert full[0u64].kind == BlockKind.Frontmatter
+    assert n.spans.len() == full.len()
+    for i in 0u64..full.len() { assert n.spans[i] == full[i] }
+    assert n.check()
+}

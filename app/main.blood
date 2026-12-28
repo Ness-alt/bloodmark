@@ -62,7 +62,14 @@ priv fn run_app(move st: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys
                     pump = r.after_draw()
                 }
                 .On { slot, msg } => {
-                    if slot is .Some(ix) { sync_live(mut s, r.live[ix].session.scene) }
+                    // `Runner.live` is private since ui 0.0.23: borrow the slot the way the Draw arm does, and give it back before begin_on_any.
+                    if slot is .Some(ix) {
+                        let leased = r.take_slot(ix)
+                        if move leased is .Some(lw) {
+                            defer r.restore_slot(ix, move lw)
+                            sync_live(mut s, lw.session.scene)
+                        }
+                    }
                     let sink = r.begin_on_any(slot)
                     update(mut s, move msg)
                     flush_out(mut s)

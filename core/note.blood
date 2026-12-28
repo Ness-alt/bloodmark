@@ -256,7 +256,7 @@ priv fn has_marker(t: str) -> bool {
 
 /// Re-parse only blocks `[i-1, i+1]` around the active block `i`. Span offsets are already current (edits
 /// shift the suffix as they go), so the prefix and suffix are reused as is. Returns false, leaving spans
-/// untouched, when the window is not provably stable: whole-buffer window, a fence or frontmatter
+/// untouched, when the window is not provably stable: whole-buffer window, newly formed frontmatter, a fence or frontmatter
 /// delimiter in the edited text, an old Code/Frontmatter block, or a re-parsed neighbour that differs
 /// from the reused one (the edit merged into it or split it).
 priv fn incremental_spans(mut n: Note) -> bool {
@@ -266,6 +266,8 @@ priv fn incremental_spans(mut n: Note) -> bool {
     let a: u64 = if i > 0u64 { i - 1u64 } else { 0u64 }
     let b: u64 = if i + 2u64 < len { i + 2u64 } else { len }
     if a == 0u64 && b == len { return false }
+    // An edit can leave an existing `---` as line 1, turning everything down to a later `---` into frontmatter.
+    if n.spans[0u64].kind != .Frontmatter && frontmatter_len(n.text) > 0u64 { return false }
     let sp: BlockSpan = n.spans[i]
     if sp.kind == .Code || sp.kind == .Frontmatter { return false }
     let bv: view str = n.text[sp.start..sp.end]

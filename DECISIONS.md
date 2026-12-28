@@ -5,7 +5,7 @@
 - **Scope:** Local-only Markdown editor strictly sandboxed to `./sandbox_notes/`.
 
 ## D2 — Pre-Flight Toolchain & Capability Summary (verified 2026-12-22)
-- **Blood:** 0.0.21 (#6a1e4800) since 2026-12-24; before that 0.0.20 (#9858feae) from 2026-12-23, and 0.0.19 (#54f5e63e) at `~/.blood/bin/blood`. It is not on a non-login shell PATH, so call it by absolute path. Source reference: `<blood-src>`.
+- **Blood:** 0.0.25 since 2026-12-28; before that 0.0.21 (#6a1e4800) from 2026-12-24, 0.0.20 (#9858feae) from 2026-12-23, and 0.0.19 (#54f5e63e) at `~/.blood/bin/blood`. It is not on a non-login shell PATH, so call it by absolute path. Source reference: `<blood-src>`.
 - **GPU prerequisites:** Xcode CLT and clang are present. The `ui` macOS host uses **Metal/AppKit** (`pkg/ui/package.blood`: `mac/*.m`). **MoltenVK and wgpu-native are not needed on macOS**; they are Linux-only. The earlier "missing" finding is withdrawn.
 - **Scaffold decision:**
   - Repo root gets `workspace.blood` with `members: ["core", "app"]`.
@@ -383,3 +383,15 @@ Full write-up: `docs/ecosystem-report.md`.
 - **`bandage.toml`:** `vendor/**` ignored (vendored code is never edited). `layers = ["app", "core"]` so core must not depend on app. Boundaries: `nfd` only from core, `humanize` only from app, `mrkdwn` only from core (bandage cannot say "tests only"; the `test_deps` entry and unlisted-dependency check cover the rest). `high-complexity` stays a warning at the default limit (25); refactoring is out of scope. Probes of an app use of `nfd` and a core use of `app` were both reported as errors.
 - **Result:** `bandage` exits 0 with no findings; 16 non-vendor functions are still over the complexity limit (`bandage complexity`).
 - Complexity follow-up (2026-12-24): `click_at` 63 → 3 (largest helper `click_body` 10) and `lint_with` 67 → 3 (largest check `check_bad_fragments` 11). Both were split with characterisation and golden tests recorded from the old code first. The lint checks borrow the `Index` instead of carrying a per-check clone in `LintCx`. 14 functions remain over the limit, as warnings.
+
+### D22 — Blood 0.0.25 upgrade (2026-12-28)
+- `blood pkg update` re-pinned the 11 built-in packages to 427981f4d5a5 and added four that they now depend on: `color`, `gpu`, `html`, `motion`. All are built-in Blood packages; our `package.blood` FFI grants are unchanged. `blood rewrite --to 0.0.24 --from 0.0.23` had nothing to change.
+- Source changes needed:
+  - `Runner.live` is private (cross-package `priv` reads are rejected since 0.0.22). The `.On` arm in `app/main.blood` now borrows the scene with the public `take_slot`/`restore_slot`, as the `.Draw` arm already did, and returns it before `begin_on_any`.
+  - `verify` is declared in app's `test_deps` (scoped dot-calls need the direct dependency since 0.0.23).
+  - `SharedDocument.doc` is private, so the D3/D15 probes assert the pane's revision instead of the text. Probe 3 makes four real edits and sees revision 4, so the indicator does move.
+- macOS text fields now claim `Up`/`Down` ahead of `View.key` (0.0.23). Row and block navigation is unaffected because `draw_editor` binds every key with `v.on_key`, which still wins.
+- **Old bug found by the upgrade:** `verify` draws different random cases now, and test 9d failed. `incremental_spans` missed frontmatter that forms when an edit leaves an existing `---` as line 1 with a later `---` outside the re-parsed window. The block list stayed stale until a full re-parse; note bytes were never affected. It now falls back to the full parse. Regression test 9e, plus 9d run at 6,000 trials on each of three seeds.
+- Results: check ok, tests 373/373 (cache off), build ok, `smoke_rig.py --screenshots` 15/15, `bench_gate.sh` exit 0. bandage was not re-run.
+- D15's verdict still holds on 0.0.25: `v.editor` takes no typing. D10 and D12 were not re-probed.
+- Default stores moved to `~/.cache/blood`, so the old in-repo `.blood/` is ignored and can be deleted.

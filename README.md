@@ -21,7 +21,7 @@ No network access, no telemetry and no subprocesses. The app only reads and writ
 
 ## Requirements
 - macOS on Apple Silicon (tested on macOS 27).
-- Blood 0.0.21 installed at `~/.blood/bin/blood` (0.0.19 and 0.0.20 also passed every check). Older or newer versions are untested, and Blood has no compatibility guarantees before 1.0. Bloodmark is by no means adequate or recommended for use.
+- Blood 0.0.25 installed at `~/.blood/bin/blood` (earlier Bloodmark releases were built on 0.0.19 to 0.0.21). Older or newer versions are untested, and Blood has no compatibility guarantees before 1.0. Bloodmark is by no means adequate or recommended for use.
 
 ## Build and run
 Run these from the repo root, because the vault and font paths are relative to it:
@@ -76,7 +76,7 @@ blood build -o /tmp/bloodmark app.main
 - **Smoke rig:** `scripts/smoke_rig.py` runs offscreen renders and timings.
 
 ## Limits
-- **Block editing:** Blood's `ui` (as of 0.0.21) has no multi-line input the app can drive, so a block is edited as one stock text field per wrapped row, with the app handling the wrap and row-crossing keys. You can't select text across rows, input-method composition across a row join isn't handled, code blocks and frontmatter don't wrap, and lines with inline markup may wrap at slightly different points than the reading view. Task text shifts about 24px right when you start editing, because the `- [ ] ` source is shown.
+- **Block editing:** Blood's `ui` (as of 0.0.25) has no multi-line input the app can drive, so a block is edited as one stock text field per wrapped row, with the app handling the wrap and row-crossing keys. You can't select text across rows, input-method composition across a row join isn't handled, code blocks and frontmatter don't wrap, and lines with inline markup may wrap at slightly different points than the reading view. Task text shifts about 24px right when you start editing, because the `- [ ] ` source is shown.
 - **Link chips while editing:** only wikilink chips stay visible; markdown-link chips return when you finish the block.
 - **Links:** wikilinks appear as chips under their line, because `ui` has no inline styled text.
 - **Search results:** clicking a result opens the note but doesn't scroll to the match.

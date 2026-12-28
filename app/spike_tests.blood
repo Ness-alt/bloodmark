@@ -32,6 +32,6 @@ test "spike D3: focus mounts, but typing into v.editor never reaches the SharedD
     assert w.eph.focus == field
     w.input_with(mut app, ui.Input.Commit { text: "X", composed: false }, spike_draw, spike_on)
     w.input_with(mut app, ui.Input.Key { key: .Char { ch: 121u32 } }, spike_draw, spike_on)
-    let got = app.book.doc.text.clone()
-    assert got == "hello"
+    let .Some(ses) = app.book.session(app.pane) else { assert false; return }
+    assert ses.rev == 0
 }
