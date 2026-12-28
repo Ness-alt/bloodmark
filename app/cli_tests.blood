@@ -65,3 +65,8 @@ test "CL every interactive open queues exactly one READY record" {
         assert s.out.len() == 1u64 && s.out[0u64].starts_with("BLOODMARK_READY note=a.md ")
     }
 }
+
+test "cli: the headless render flag is recognised, so its closing quit is not held by the unsaved prompt" {
+    assert parse_headless(["bloodmark", "--open", "a.md", "--headless-render", "out.png"])
+    assert !parse_headless(["bloodmark", "--open", "a.md", "--frames", "3"])
+}

@@ -1,0 +1,128 @@
+namespace app
+
+priv fn fo_rect(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect { w.rect_of(id) ?? ui.Rect { x: 0.0, y: -9999.0, w: 0.0, h: 0.0 } }
+
+/// What main.blood does after an event: deliver `Msg.Follow` if the update asked for it, then draw.
+priv fn fo_settle(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window) {
+    if !s.follow_caret && !s.follow_tree { return }
+    sync_live(mut s, w)
+    follow(mut s, mut w)
+    sc_frame(mut w, mut s, mut sh)
+}
+
+priv fn fo_inside(w: ui.Scene<Msg>, box: ui.Id, row: ui.Id) -> bool {
+    let b = fo_rect(w, box)
+    let r = fo_rect(w, row)
+    r.h > 0.0 && r.y >= b.y - 0.5 && r.y + r.h <= b.y + b.h + 0.5
+}
+
+priv fn fo_note() -> str {
+    let src: str = ""
+    for i in 0u64..18u64 { src.push("para ${i}\n\n") }
+    src.push("- ab\n\ntail\n")
+    src
+}
+
+test "FO follow_dy: only as far as needed, with a pad, tall rows from the top" {
+    let b = ui.Rect { x: 0.0, y: 100.0, w: 10.0, h: 200.0 }
+    assert follow_dy(b, ui.Rect { x: 0.0, y: 150.0, w: 10.0, h: 20.0 }, 10.0) == 0.0
+    assert follow_dy(b, ui.Rect { x: 0.0, y: 290.0, w: 10.0, h: 20.0 }, 10.0) == 20.0
+    assert follow_dy(b, ui.Rect { x: 0.0, y: 80.0, w: 10.0, h: 20.0 }, 10.0) == -30.0
+    assert follow_dy(b, ui.Rect { x: 0.0, y: 310.0, w: 10.0, h: 500.0 }, 10.0) == 200.0
+}
+
+test "FO Return near the bottom keeps the caret's row on screen, and going back up does too" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sc_open(fo_note(), 18u64)
+        fo_settle(mut w, mut s, mut sh)
+        sc_key(mut w, mut s, mut sh, .End)
+        fo_settle(mut w, mut s, mut sh)
+        // Items, then the double Return that ends the list, then plain lines.
+        for k in 0u64..24u64 {
+            sc_key(mut w, mut s, mut sh, .Enter)
+            fo_settle(mut w, mut s, mut sh)
+            let (f, _c) = sc_caret(w)
+            assert f == line_id(s.foc)
+            assert fo_inside(w, doc_id(), f)
+            if k < 8u64 { sc_type(mut w, mut s, mut sh, "x"); fo_settle(mut w, mut s, mut sh) }
+        }
+        assert w.scroll_of(doc_id()) > 100.0
+        for _k in 0u64..60u64 {
+            sc_key(mut w, mut s, mut sh, .Up)
+            fo_settle(mut w, mut s, mut sh)
+            assert fo_inside(w, doc_id(), line_id(s.foc))
+        }
+        assert s.act_ix == 0u64 && w.scroll_of(doc_id()) < 20.0
+    }
+}
+
+test "FO scrolling away is left alone until you type, then the caret comes back" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let src: str = fo_note()
+        for i in 0u64..60u64 { src.push("\nmore ${i}\n") }
+        let (s, w, sh) = sc_open(src, 1u64)
+        fo_settle(mut w, mut s, mut sh)
+        sc_in(mut w, mut s, mut sh, ui.Input.Wheel { x: 600.0, y: 400.0, dy: 900.0 })
+        fo_settle(mut w, mut s, mut sh)
+        assert w.scroll_of(doc_id()) > 500.0 && !fo_inside(w, doc_id(), line_id(0u64))
+        sc_type(mut w, mut s, mut sh, "Z")
+        fo_settle(mut w, mut s, mut sh)
+        assert fo_inside(w, doc_id(), line_id(s.foc)) && s.edit_text().starts_with("Z")
+        // Typing in view does not ask for a scroll.
+        sc_type(mut w, mut s, mut sh, "Y")
+        assert !s.follow_caret
+    }
+}
+
+test "FO the sidebar cursor stays on screen with the arrow keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes")?
+        for i in 10u64..90u64 { std.sys.Fs.write("sandbox_notes/n${i}.md", std.bytes.of_str("# n\n"))? }
+        let s = init_state()
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        sc_frame(mut w, mut s, mut sh)
+        for down in [true, false] {
+            for _k in 0u64..85u64 {
+                update(mut s, if down { Msg.NavNext } else { Msg.NavPrev })
+                w.invalidate()
+                sc_frame(mut w, mut s, mut sh)
+                fo_settle(mut w, mut s, mut sh)
+                assert fo_inside(w, files_id(), files_id().child("f${cursor_ix(s, tree_rows(s))}"))
+            }
+            if down { assert s.cur == "n89.md" && w.scroll_of(files_id()) > 500.0 } else { assert s.cur == "n10.md" }
+        }
+    }
+}
+
+test "FO every row of a long block takes the caret, at the real window's capacity" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let src: str = ""
+        for i in 0u64..200u64 { src.push("line ${i}\n") }
+        let s = State.new()
+        s.note = core.Note.new(src)
+        s.has_note = true
+        s.cur = "t.md"
+        s.rebuild()
+        s.vw = 1180.0
+        update_pure(mut s, Msg.Activate(0u64))
+        s.has_want = false
+        let w = ui.Scene.open<Msg>(256, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        sc_frame(mut w, mut s, mut sh)
+        sc_focus(mut w, mut s, mut sh, 0u64)
+        for j in 1u64..200u64 {
+            sc_key(mut w, mut s, mut sh, .Down)
+            fo_settle(mut w, mut s, mut sh)
+            let (f, _c) = sc_caret(w)
+            assert s.foc == j && f == line_id(j) && fo_inside(w, doc_id(), f)
+        }
+        sc_key(mut w, mut s, mut sh, .End)
+        for k in 0u64..5u64 {
+            sc_key(mut w, mut s, mut sh, .Enter)
+            fo_settle(mut w, mut s, mut sh)
+            let (f, c) = sc_caret(w)
+            assert s.lines.len() == 201u64 + k && f == line_id(200u64 + k) && c == 0u64 && fo_inside(w, doc_id(), f)
+        }
+    }
+}

@@ -10,8 +10,9 @@ pub struct RLink { label: str, target: str, path: str, ext: bool }
 /// An inline markdown link as parsed: its visible label and the destination as written.
 pub struct MdLink { label: str, dest: str }
 
-/// One rendered display line, derived from block `block` of the note.
-pub struct RLine { block: u64, kind: LK, level: u8, quote: u8, text: str, links: Vec<RLink> }
+/// One rendered display line, derived from block `block` of the note. `num` is the marker of a numbered item (`3.`), else "".
+/// `indent` is how far (px) nesting in lists moves the line right: to where the text of the item around it starts in the source.
+pub struct RLine { block: u64, kind: LK, level: u8, quote: u8, text: str, links: Vec<RLink>, num: str = "", indent: f32 = 0.0 }
 
 pub fn trim_nl(s: str) -> str {
     let n: u64 = s.len()
@@ -181,15 +182,25 @@ pub fn render_block_in(src: str, block: u64, files: Vec<str>, cur: str, mut out:
     let qd: u64 = 0u64
     let bullet: bool = false
     let task: u8 = 0u8
+    let num: str = ""
+    // Marker width of the current item at each open list level.
+    let lv_w: Vec<f32> = []
     md.parse_events(src, .Gfm, |batch: md.Batch, mut sc: md.Inlines| {
         for i in 0u64..batch.events.len {
+            let from: u64 = out.len()
+            let head: bool = bullet
             match batch.events[i] {
                 .Quote { count } => { qd = qd + count }
                 .EndQuote { count } => { qd = if qd >= count { qd - count } else { 0u64 } }
-                .Item { task: tk, .. } => {
+                .Item { kind, position, task: tk } => {
+                    if position is .First { .. } { lv_w.push(0.0) }
                     bullet = true
+                    // The parser counts up from the first item, so the numbers are right even when the source ones repeat.
+                    num = if kind is .Ordered { start } { "${start}." } else { "" }
+                    if lv_w.len() > 0u64 { lv_w[lv_w.len() - 1u64] = (if num == "" { 2u64 } else { num.len() + 1u64 }).to_f32() * note_adv() }
                     task = if tk is .Checked { 2u8 } else if tk is .Unchecked { 1u8 } else { 0u8 }
                 }
+                .EndList { count, .. } => { lv_w.truncate(if lv_w.len() > count { lv_w.len() - count } else { 0u64 }) }
                 .Heading { level, text } => {
                     let mls: Vec<MdLink> = []
                     let plain: str = inline_plain(mut sc, text.slice(batch.text), mut mls)
@@ -203,6 +214,7 @@ pub fn render_block_in(src: str, block: u64, files: Vec<str>, cur: str, mut out:
                     let mls: Vec<MdLink> = []
                     let plain: str = inline_plain(mut sc, text.slice(batch.text), mut mls)
                     push_line(mut out, block, k, lv, qd.to_u8(), plain, files, cur, mls)
+                    if k is .Bullet { out[out.len() - 1u64].num = num.clone() }
                 }
                 .Code { text, .. } => {
                     push_line(mut out, block, .Code, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files, cur, [])
@@ -223,6 +235,11 @@ pub fn render_block_in(src: str, block: u64, files: Vec<str>, cur: str, mut out:
                 .Rule => { push_line(mut out, block, .Rule, 0u8, qd.to_u8(), "", files, cur, []) }
                 _ => {}
             }
+            // An item's own first line carries the marker, so it sits at its parent's text; anything else in the item at its own.
+            let lvls: u64 = if head && lv_w.len() > 0u64 { lv_w.len() - 1u64 } else { lv_w.len() }
+            let ind: f32 = 0.0
+            for k in 0u64..lvls { ind = ind + lv_w[k] }
+            for k in from..out.len() { out[k].indent = ind }
         }
     })
 }

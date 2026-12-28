@@ -1,0 +1,101 @@
+namespace core
+
+priv fn put(text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("sandbox_notes")?
+    std.sys.Fs.write("sandbox_notes/a.md", std.bytes.of_str(text))?
+}
+
+priv fn edited(move text: str) -> Note {
+    let n: Note = Note.new(text)
+    n.dirty = true
+    n
+}
+
+priv fn conflict_of(move o: SaveOutcome) -> Option<Disk> {
+    match move o {
+        .Saved => Option.None
+        .Conflict(d) => Option.Some(d)
+    }
+}
+
+test "checked save: unchanged disk is written" {
+    provide { std.sys.MemFs } {
+        put("old")?
+        let n: Note = edited("new")
+        assert vault_save_checked(mut n, "a.md", Disk.Text("old"))? is .Saved
+        assert !n.dirty && vault_read("a.md")? == "new"
+    }
+}
+
+priv fn already_there() needs { std.sim.Disk, SwProbe } fails { std.sys.IoError, VaultError } {
+    provide { std.sys.SimFs } {
+        put("new")?
+        let ops: u64 = SwProbe.ops()
+        let n: Note = edited("new")
+        assert vault_save_checked(mut n, "a.md", Disk.Text("old"))? is .Saved
+        assert !n.dirty
+        assert SwProbe.ops() == ops // no write or sync reached the disk
+    }
+}
+
+test "checked save: disk already equal to the buffer is saved without writing" {
+    provide { SwDisk } { already_there()? }
+}
+
+test "checked save: changed, CRLF-only, deleted, unreadable and non-UTF-8 files are left alone" {
+    provide { std.sys.MemFs } {
+        put("theirs")?
+        let n: Note = Note.new("mine")
+        assert conflict_of(vault_save_checked(mut n, "a.md", Disk.Text("old"))?) == Option.Some(Disk.Text("theirs"))
+        assert n.dirty && vault_read("a.md")? == "theirs"
+
+        put("one\r\ntwo\r\n")?
+        let c: Note = edited("mine")
+        assert conflict_of(vault_save_checked(mut c, "a.md", Disk.Text("one\ntwo\n"))?) == Option.Some(Disk.Text("one\r\ntwo\r\n"))
+        assert vault_read("a.md")? == "one\r\ntwo\r\n"
+
+        std.sys.Fs.remove("sandbox_notes/a.md")?
+        let d: Note = edited("mine")
+        assert conflict_of(vault_save_checked(mut d, "a.md", Disk.Text("old"))?) == Option.Some(Disk.Missing)
+        assert d.dirty && !std.sys.Fs.exists("sandbox_notes/a.md")?
+
+        let bad: Vec<u8> = [255u8, 254u8]
+        std.sys.Fs.write("sandbox_notes/a.md", bad.clone())?
+        let b: Note = edited("mine")
+        assert conflict_of(vault_save_checked(mut b, "a.md", Disk.Text("old"))?) == Option.Some(Disk.Binary(bad.clone()))
+        assert b.dirty && std.sys.Fs.read("sandbox_notes/a.md")? == bad
+
+        std.sys.Fs.remove("sandbox_notes/a.md")?
+        std.sys.Fs.make_dir_all("sandbox_notes/a.md")?
+        let u: Note = edited("mine")
+        assert conflict_of(vault_save_checked(mut u, "a.md", Disk.Text("old"))?) == Option.Some(Disk.Unreadable)
+        assert u.dirty
+    }
+}
+
+test "checked save: expecting what was found overwrites, a second change conflicts again" {
+    provide { std.sys.MemFs } {
+        put("theirs")?
+        let n: Note = edited("mine")
+        put("theirs again")?
+        assert conflict_of(vault_save_checked(mut n, "a.md", Disk.Text("theirs"))?) == Option.Some(Disk.Text("theirs again"))
+        assert vault_read("a.md")? == "theirs again"
+        assert vault_save_checked(mut n, "a.md", Disk.Text("theirs again"))? is .Saved
+        assert !n.dirty && vault_read("a.md")? == "mine"
+        std.sys.Fs.remove("sandbox_notes/a.md")?
+        n.dirty = true
+        assert vault_save_checked(mut n, "a.md", Disk.Missing)? is .Saved
+        assert vault_read("a.md")? == "mine"
+    }
+}
+
+test "checked save: a BOM round-trips through load without a false conflict" {
+    provide { std.sys.MemFs } {
+        put("\u{feff}# T\r\n")?
+        let n: Note = vault_load("a.md")?
+        let base: str = vault_read("a.md")?
+        n.dirty = true
+        n.text = "${n.text}more"
+        assert vault_save_checked(mut n, "a.md", Disk.Text(base))? is .Saved
+    }
+}

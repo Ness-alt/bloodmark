@@ -15,6 +15,7 @@ priv fn sc_on(mut s: State, move mm: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
 // One real-loop turn after an update: sync_focus (as main.blood does before every Draw), then a redraw of the app state it left.
 priv fn sc_frame(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window) {
     sync_focus(mut s, w)
+    make_room(s, mut w)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 }
 

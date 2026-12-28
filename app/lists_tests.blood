@@ -1,0 +1,328 @@
+namespace app
+
+priv fn ret(line: str, at: u64) -> str { ret_in([], line, at) }
+
+priv fn ret_in(above: Vec<str>, line: str, at: u64) -> str {
+    match on_return(above, line, at) {
+        .Plain => "plain"
+        .Next(p) => "next:${p}"
+        .End(t) => "end:${t}"
+    }
+}
+
+priv fn at_end(line: str) -> str { ret(line, line.len()) }
+
+test "lists: the next item keeps indentation and marker" {
+    assert at_end("- a") == "next:- "
+    assert at_end("* a") == "next:* "
+    assert at_end("+ a") == "next:+ "
+    assert at_end("  - a") == "next:  - "
+    assert at_end("\t- a") == "next:\t- "
+    assert at_end("-   a") == "next:-   "
+    assert at_end("1. a") == "next:2. "
+    assert at_end("9) a") == "next:10) "
+    assert at_end("   41. a") == "next:   42. "
+    assert at_end("- [ ] a") == "next:- [ ] "
+    assert at_end("- [x] a") == "next:- [ ] "
+    assert at_end("3. [X] a") == "next:4. [ ] "
+    assert at_end("1234567890. a") == "plain"
+}
+
+test "lists: quotes keep their prefix" {
+    assert at_end("> a") == "next:> "
+    assert at_end(">a") == "next:> "
+    assert at_end(">> a") == "next:>> "
+    assert at_end("> - x") == "next:> - "
+    assert at_end("> 2. x") == "next:> 3. "
+    assert at_end("> - [x] x") == "next:> - [ ] "
+}
+
+test "lists: an empty item ends the list, a nested one moves out a level" {
+    assert at_end("- ") == "end:"
+    assert at_end("1. ") == "end:"
+    assert at_end("- [ ] ") == "end:"
+    assert at_end("- [x] ") == "end:"
+    assert at_end("> ") == "end:"
+    assert at_end("> - ") == "end:> "
+    assert ret_in(["- a"], "  - ", 4u64) == "end:- "
+    assert ret_in(["1. a", "   - b"], "   - ", 5u64) == "end:2. "
+    assert ret_in(["- [x] a", "  - b"], "  - [ ] ", 8u64) == "end:- [ ] "
+    assert ret_in(["> - a"], ">   - ", 6u64) == "end:> - "
+    assert ret_in(["text"], "  - ", 4u64) == "end:"
+    // Trailing space dropped by the block body.
+    assert ret_in(["- a"], "-", 1u64) == "end:"
+    assert ret_in(["- [ ] a"], "- [ ]", 5u64) == "end:"
+    assert ret_in(["> - a"], "> -", 3u64) == "end:> "
+    assert ret_in(["Title"], "-", 1u64) == "plain"
+}
+
+test "lists: no continuation at or before the marker, on headings, rules, plain text or inside a fence" {
+    assert ret("- abc", 0u64) == "plain"
+    assert ret("- abc", 1u64) == "plain"
+    assert ret("- abc", 2u64) == "plain"
+    assert ret("- abc", 3u64) == "next:- "
+    assert ret("- [ ] abc", 4u64) == "plain"
+    assert ret("> abc", 2u64) == "plain"
+    assert ret("- ", 1u64) == "plain"
+    for l in ["# h", "> ## h", "---", "* * *", "- - -", "___", "text", "-x", "1.x", ""] { assert at_end(l) == "plain" }
+    assert ret_in(["- a", "  ```"], "  - x", 5u64) == "plain"
+    assert ret_in(["> ~~~"], "> - x", 5u64) == "plain"
+    assert ret_in(["- ```", "  ```"], "- x", 3u64) == "next:- "
+}
+
+/// Put the scene caret on row `row` at byte `col`, from the state `sc_open` leaves (row 0, column 0).
+priv fn ls_go(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window, row: u64, col: u64) {
+    for _k in 0u64..row { sc_key(mut w, mut s, mut sh, .Down) }
+    for _k in 0u64..col { sc_key(mut w, mut s, mut sh, .Right) }
+}
+
+priv fn ls_shift_enter(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.Window) {
+    sc_in(mut w, mut s, mut sh, ui.Input.Key { key: .Enter, mods: ui.Mods { shift: true } })
+}
+
+/// Return at `(row, col)` of block `b`, then type `Z`. Returns the editor text and the SCENE caret's source line and byte.
+priv fn ls_return(src: str, b: u64, row: u64, col: u64) -> (str, u64, u64) needs { std.sys.Fs, std.sys.Clock } {
+    let (s, w, sh) = sc_open(src, b)
+    ls_go(mut w, mut s, mut sh, row, col)
+    sc_key(mut w, mut s, mut sh, .Enter)
+    let (f, c) = sc_caret(w)
+    let line: u64 = 999u64
+    for k in 0u64..s.lines.len() { if line_id(k) == f { line = s.sl[k] } }
+    let abs: u64 = sc_abs(s, f, c)
+    // Typing lands where the scene says the caret is.
+    sc_type(mut w, mut s, mut sh, "Z")
+    (s.edit_text(), line, abs)
+}
+
+test "LS Return continues each kind of list and quote, with the scene caret after the new marker" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        for case in [
+            ("- ab\n", "- ab\n- Z", 2u64),
+            ("* ab\n", "* ab\n* Z", 2u64),
+            ("+ ab\n", "+ ab\n+ Z", 2u64),
+            ("7. ab\n", "7. ab\n8. Z", 3u64),
+            ("9) ab\n", "9) ab\n10) Z", 4u64),
+            ("- [x] ab\n", "- [x] ab\n- [ ] Z", 6u64),
+            ("> ab\n", "> ab\n> Z", 2u64),
+            ("> - ab\n", "> - ab\n> - Z", 4u64),
+        ] {
+            let (src, want, caret) = case
+            let (s, w, sh) = sc_open(src.clone(), 0u64)
+            sc_key(mut w, mut s, mut sh, .End)
+            sc_key(mut w, mut s, mut sh, .Enter)
+            let (f, c) = sc_caret(w)
+            assert f == line_id(1u64) && sc_abs(s, f, c) == caret
+            sc_type(mut w, mut s, mut sh, "Z")
+            assert s.edit_text() == want
+        }
+    }
+}
+
+test "LS Return mid-item moves the rest down; an indented item keeps its indent; later numbers are left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (t, l, c) = ls_return("- abcd\n", 0u64, 0u64, 4u64)
+        assert t == "- ab\n- Zcd" && l == 1u64 && c == 2u64
+        let (t2, l2, c2) = ls_return("- a\n  - bc\n", 0u64, 1u64, 5u64)
+        assert t2 == "- a\n  - b\n  - Zc" && l2 == 2u64 && c2 == 4u64
+        let (t3, l3, c3) = ls_return("1. a\n2. b\n", 0u64, 0u64, 4u64)
+        assert t3 == "1. a\n2. Z\n2. b" && l3 == 1u64 && c3 == 3u64
+    }
+}
+
+test "LS Return at or before the end of the marker, and Shift+Return, split plainly" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (t, l, c) = ls_return("- ab\n", 0u64, 0u64, 2u64)
+        assert t == "- \nZab" && l == 1u64 && c == 0u64
+        let (s, w, sh) = sc_open("- ab\n", 0u64)
+        sc_key(mut w, mut s, mut sh, .End)
+        ls_shift_enter(mut w, mut s, mut sh)
+        let (f, at) = sc_caret(w)
+        assert f == line_id(1u64) && at == 0u64 && s.edit_text() == "- ab\n"
+    }
+}
+
+test "LS no continuation in code, frontmatter, tables or on headings" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        for case in [
+            ("```\n- ab\n```\n", 1u64, "```\n- ab\n\n```"),
+            ("---\n- ab\n---\n", 1u64, "---\n- ab\n\n---"),
+            ("<div>\n- ab\n</div>\n", 1u64, "<div>\n- ab\n\n</div>"),
+        ] {
+            let (src, row, want) = case
+            let (s, w, sh) = sc_open(src.clone(), 0u64)
+            ls_go(mut w, mut s, mut sh, row, 0u64)
+            sc_key(mut w, mut s, mut sh, .End)
+            sc_key(mut w, mut s, mut sh, .Enter)
+            assert s.edit_text() == want
+        }
+        let (s, w, sh) = sc_open("# - ab\n", 0u64)
+        sc_key(mut w, mut s, mut sh, .End)
+        sc_key(mut w, mut s, mut sh, .Enter)
+        assert s.edit_text() == "# - ab\n"
+    }
+}
+
+test "LS Return on an empty item ends the list; commit and undo are one step" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let src: str = "- ab\n\ntail\n"
+        let (s, w, sh) = sc_open(src.clone(), 0u64)
+        sc_key(mut w, mut s, mut sh, .End)
+        sc_key(mut w, mut s, mut sh, .Enter)
+        sc_key(mut w, mut s, mut sh, .Enter)
+        let (f, c) = sc_caret(w)
+        assert f == line_id(0u64) && c == 0u64 && s.below && s.edit_text() == ""
+        // Nothing typed, nothing written.
+        sc_key(mut w, mut s, mut sh, .Escape)
+        assert !s.act && s.note.joined() == src && s.note.undo_depth() == 0u64
+    }
+}
+
+test "LS a nested empty item outdents, then ends the list; a reopened empty item still ends it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sc_open("1. a\n   - b\n", 0u64)
+        ls_go(mut w, mut s, mut sh, 1u64, 0u64)
+        sc_key(mut w, mut s, mut sh, .End)
+        sc_key(mut w, mut s, mut sh, .Enter)
+        sc_key(mut w, mut s, mut sh, .Enter)
+        let (f, c) = sc_caret(w)
+        assert f == line_id(2u64) && c == 3u64 && s.edit_text() == "1. a\n   - b\n2. "
+        sc_key(mut w, mut s, mut sh, .Enter)
+        let (f2, c2) = sc_caret(w)
+        assert f2 == line_id(0u64) && c2 == 0u64 && s.below && s.edit_text() == "" && s.note.joined() == "1. a\n   - b\n"
+
+        let (s2, w2, sh2) = sc_open("- a\n- \n", 0u64)
+        ls_go(mut w2, mut s2, mut sh2, 1u64, 0u64)
+        sc_key(mut w2, mut s2, mut sh2, .End)
+        sc_key(mut w2, mut s2, mut sh2, .Enter)
+        assert s2.below && s2.edit_text() == "" && s2.note.joined() == "- a \n"
+    }
+}
+
+test "LS CRLF stays CRLF, for one-line blocks too, and an untouched note is byte-exact" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        for case in [
+            ("- a\r\n- b\r\n\r\ntail\r\n", "- a\r\n- b\r\n- Z\r\n\r\ntail\r\n", 1u64),
+            ("- a\r\n\r\ntail\r\n", "- a\r\n- Z\r\n\r\ntail\r\n", 0u64),
+            ("head\r\n\r\n- a", "head\r\n\r\n- a\r\n- Z", 0u64),
+        ] {
+            let (src, want, row) = case
+            let b: u64 = if src.starts_with("head") { 1u64 } else { 0u64 }
+            let (s0, w0, sh0) = sc_open(src.clone(), b)
+            sc_key(mut w0, mut s0, mut sh0, .Escape)
+            assert !s0.act && s0.note.joined() == src
+            let (s, w, sh) = sc_open(src.clone(), b)
+            ls_go(mut w, mut s, mut sh, row, 0u64)
+            sc_key(mut w, mut s, mut sh, .End)
+            sc_key(mut w, mut s, mut sh, .Enter)
+            sc_type(mut w, mut s, mut sh, "Z")
+            sc_key(mut w, mut s, mut sh, .Escape)
+            assert s.note.joined() == want
+        }
+    }
+}
+
+test "LS Return from a wrapped row of a long item uses the caret in the source line" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sc_open("- ${SCP}\n", 0u64)
+        assert s.lines.len() > 1u64
+        sc_key(mut w, mut s, mut sh, .Down)
+        for _k in 0u64..3u64 { sc_key(mut w, mut s, mut sh, .Right) }
+        let (f0, c0) = sc_caret(w)
+        let at: u64 = sc_abs(s, f0, c0)
+        assert f0 == line_id(1u64) && at > 3u64
+        let line: str = s.src(0u64)
+        sc_key(mut w, mut s, mut sh, .Enter)
+        let (f, c) = sc_caret(w)
+        assert sc_abs(s, f, c) == 2u64 && s.sl[s.seg_lo(1u64)] == 1u64 && f == line_id(s.seg_lo(1u64))
+        let left: view str = line[0u64..at]
+        let right: view str = line[at..line.len()]
+        assert s.src(0u64) == left.to_owned() && s.src(1u64) == "- ${right.to_owned()}"
+    }
+}
+
+test "LS text typed after ending a list or quote is its own paragraph" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        for case in [
+            ("- ab\n", 2u64, "- ab\n\nZ\n", core.BlockKind.List),
+            ("- [x] ab\n", 2u64, "- [x] ab\n\nZ\n", core.BlockKind.List),
+            ("3. ab\r\n", 2u64, "3. ab\r\n\r\nZ\r\n", core.BlockKind.List),
+            ("> ab\n", 2u64, "> ab\n\nZ\n", core.BlockKind.Quote),
+            // The first Return on the empty quoted item stays in the quote, the second leaves it.
+            ("> - ab\n", 3u64, "> - ab\n\nZ\n", core.BlockKind.Quote),
+        ] {
+            let (src, returns, want, kind) = case
+            let (s, w, sh) = sc_open(src.clone(), 0u64)
+            sc_key(mut w, mut s, mut sh, .End)
+            for _k in 0u64..returns { sc_key(mut w, mut s, mut sh, .Enter) }
+            sc_type(mut w, mut s, mut sh, "Z")
+            sc_key(mut w, mut s, mut sh, .Escape)
+            let got: str = s.note.joined()
+            if got != want { dbg("got ${got}") }
+            assert got == want
+            assert s.note.block_count() == 2u64
+            let (a, b) = (s.note.span(0u64), s.note.span(1u64))
+            assert a is .Some(x) && x.kind == kind
+            assert b is .Some(y) && y.kind == core.BlockKind.Paragraph
+        }
+        // Text after one Return on the empty quoted item is a paragraph inside the quote.
+        assert needs_gap("> - ab", "> ") && !needs_gap("> ", "") && !needs_gap("", "") && !needs_gap("- a", "- ")
+    }
+}
+
+test "LS ending a list closes it and edits a new block below: drawn between its neighbours, typed text is its own undo step" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sc_open("- ab\n\ntail\n", 0u64)
+        sc_key(mut w, mut s, mut sh, .End)
+        sc_key(mut w, mut s, mut sh, .Enter)
+        sc_type(mut w, mut s, mut sh, "cd")
+        sc_key(mut w, mut s, mut sh, .Enter)
+        sc_key(mut w, mut s, mut sh, .Enter)
+        assert s.act && s.below && s.lines.len() == 1u64 && s.note.joined() == "- ab\n- cd\n\ntail\n"
+        // The list is drawn rendered (rows 0 and 1), the editor sits between it and the tail.
+        let item = w.rect_of(doc_id().child("l1")) ?? ui.Rect { x: 0.0, y: 9999.0, w: 0.0, h: 0.0 }
+        let ed = w.rect_of(line_id(0u64)) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        let tail = w.rect_of(doc_id().child("l2")) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        assert item.y + item.h <= ed.y && ed.y + ed.h <= tail.y
+        sc_type(mut w, mut s, mut sh, "Z")
+        sc_key(mut w, mut s, mut sh, .Escape)
+        assert s.note.joined() == "- ab\n- cd\n\nZ\n\ntail\n" && s.note.block_count() == 3u64
+        update_pure(mut s, Msg.Undo)
+        assert s.note.joined() == "- ab\n- cd\n\ntail\n"
+        update_pure(mut s, Msg.Undo)
+        assert s.note.joined() == "- ab\n\ntail\n"
+    }
+}
+
+test "LS leaving the new block: Backspace and Up go to the list, Down and a click go where they point" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        for (way, typed) in [(0u64, ""), (1u64, ""), (1u64, "Z"), (2u64, ""), (2u64, "Z"), (3u64, "Z"), (4u64, "Z")] {
+            let (s, w, sh) = sc_open("- ab\n\ntail\n", 0u64)
+            sc_key(mut w, mut s, mut sh, .End)
+            sc_key(mut w, mut s, mut sh, .Enter)
+            sc_key(mut w, mut s, mut sh, .Enter)
+            if typed != "" { sc_type(mut w, mut s, mut sh, typed) }
+            if way == 0u64 { sc_key(mut w, mut s, mut sh, .Backspace) }
+            if way == 1u64 { sc_key(mut w, mut s, mut sh, .Up) }
+            if way == 2u64 { sc_key(mut w, mut s, mut sh, .Down) }
+            if way == 3u64 { update_pure(mut s, Msg.Click(0u64, 0u64)) }
+            if way == 4u64 { update_pure(mut s, Msg.Click(1u64, 0u64)) }
+            assert s.act && !s.below
+            assert s.edit_text() == if way == 2u64 || way == 4u64 { "tail" } else { "- ab" }
+            if way == 0u64 { let (f, c) = sc_caret(w); assert f == line_id(0u64) && c == 4u64 }
+            assert s.note.joined() == if typed == "" { "- ab\n\ntail\n" } else { "- ab\n\nZ\n\ntail\n" }
+        }
+    }
+}
+
+test "LS a list started in the new block can be ended again" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let (s, w, sh) = sc_open("> ab\n", 0u64)
+        sc_key(mut w, mut s, mut sh, .End)
+        for text in ["", "", "- x", "", "", "Z"] {
+            if text == "" { sc_key(mut w, mut s, mut sh, .Enter) } else { sc_type(mut w, mut s, mut sh, text) }
+        }
+        assert s.below && s.act_ix == 1u64 && s.edit_text() == "Z"
+        sc_key(mut w, mut s, mut sh, .Escape)
+        assert s.note.joined() == "> ab\n\n- x\n\nZ\n" && s.note.block_count() == 3u64
+    }
+}

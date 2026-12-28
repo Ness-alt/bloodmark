@@ -110,9 +110,10 @@ priv fn sw_new() -> str { "# a considerably longer replacement\n\nwith a second 
 priv fn sw_other() -> str { "other\n" }
 
 /// Which write is swept: 0 = save over an existing note, 1 = create a new top-level note,
-/// 2 = create a note inside a directory that does not exist yet.
+/// 2 = create a note inside a directory that does not exist yet, 3 = the checked save over an existing note
+/// (a `Conflict` counts as a failed save: a faulted read must not write).
 priv fn sw_rel(which: u8) -> str {
-    if which == 0u8 { "n.md" } else if which == 1u8 { "fresh.md" } else { "newdir/fresh.md" }
+    if which == 0u8 || which == 3u8 { "n.md" } else if which == 1u8 { "fresh.md" } else { "newdir/fresh.md" }
 }
 
 /// Fault policy for one run. mode 0 = EIO at the k-th disk op after `ops0`, 1 = EIO at the k-th
@@ -172,7 +173,8 @@ priv fn sw_run(which: u8, mode: u8, k: u64) -> SwRes needs { std.sim.Disk, SwPro
     provide { std.sys.SimFs } {
         std.sys.Fs.make_dir_all("sandbox_notes")?
         std.sys.Fs.write("sandbox_notes/other.md", std.bytes.of_str(sw_other()))?
-        if which == 0u8 { std.sys.Fs.write("sandbox_notes/n.md", std.bytes.of_str(sw_old()))? }
+        let over: bool = which == 0u8 || which == 3u8
+        if over { std.sys.Fs.write("sandbox_notes/n.md", std.bytes.of_str(sw_old()))? }
         let rel: str = sw_rel(which)
         let path: str = "sandbox_notes/${rel}"
         let before: Vec<str> = vault_list()?
@@ -181,18 +183,21 @@ priv fn sw_run(which: u8, mode: u8, k: u64) -> SwRes needs { std.sim.Disk, SwPro
         if k > 0u64 { std.sim.Disk.faults(sw_faults(mode, k, ops0, meta0)) }
         let n: Note = Note.new(sw_new())
         n.dirty = true
+        let conflict: bool = false
         let r = if which == 0u8 {
             try vault_save(mut n, rel)
+        } else if which == 3u8 {
+            try { conflict = vault_save_checked(mut n, rel, Disk.Text(sw_old()))? is .Conflict(_) }
         } else {
             try { let _ = vault_create(rel, sw_new())?; () }
         }
-        failed = r.err() is .Some(_)
+        failed = r.err() is .Some(_) || conflict
         ops = SwProbe.ops() - ops0
         meta = SwProbe.meta_ops() - meta0
         fired = SwProbe.eio_fired()
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0u64, space: 0u64 })
         let got: Option<str> = sw_content(path)
-        let old: Option<str> = if which == 0u8 { Option.Some(sw_old()) } else { Option.None }
+        let old: Option<str> = if over { Option.Some(sw_old()) } else { Option.None }
         let after: Vec<str> = vault_list()?
         let listed: Vec<str> = []
         for p in before { listed.push(p.clone()) }
@@ -200,12 +205,12 @@ priv fn sw_run(which: u8, mode: u8, k: u64) -> SwRes needs { std.sim.Disk, SwPro
             // Exactly the old bytes (or still absent), same notes, note still dirty.
             if got != old { ok = false }
             if after != before { ok = false }
-            if which == 0u8 && !n.dirty { ok = false }
+            if over && !n.dirty { ok = false }
         } else {
             // Success: exactly the new bytes, and the note is clean (save) / listed (create).
             if got != Option.Some(sw_new()) { ok = false }
-            if which == 0u8 && n.dirty { ok = false }
-            if which != 0u8 {
+            if over && n.dirty { ok = false }
+            if !over {
                 listed.push(rel.clone())
                 listed.sort()
                 if after != listed { ok = false }
@@ -215,7 +220,7 @@ priv fn sw_run(which: u8, mode: u8, k: u64) -> SwRes needs { std.sim.Disk, SwPro
         let dir: str = parent_dir(rel)
         let names: Vec<str> = sw_names(dir)
         let want: Vec<str> = []
-        if which == 0u8 {
+        if over {
             want.push(sw_s("n.md"))
             want.push(sw_s("other.md"))
         } else if which == 1u8 {
@@ -296,4 +301,8 @@ test "fault sweep: vault_create of a new note is absent-or-new at every fault po
 
 test "fault sweep: vault_create into a new directory is absent-or-new at every fault point" {
     sw_sweep(2u8)?
+}
+
+test "fault sweep: vault_save_checked over an existing note is old-or-new at every fault point" {
+    sw_sweep(3u8)?
 }

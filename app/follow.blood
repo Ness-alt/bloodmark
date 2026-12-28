@@ -1,0 +1,60 @@
+namespace app
+
+// Keeps the text caret and the sidebar cursor on screen. `ui` has no scroll-into-view, so once a frame has laid the
+// target row out, the scroll offset is moved through the scene (`Ephemera.scroll_by`), as its own wheel handler does.
+
+pub fn doc_id() -> ui.Id { ui.key("root").child("body").child("main").child("doc") }
+
+pub fn files_id() -> ui.Id { ui.key("root").child("body").child("side").child("files") }
+
+/// Space kept between the followed row and the edge of its scroll box, px.
+pub fn follow_pad() -> f32 { 12.0 }
+
+/// How far `box` must scroll to show `row` with `pad` around it: positive is down, 0 when it already shows.
+/// A row too tall to fit is shown from its top.
+pub fn follow_dy(box: ui.Rect, row: ui.Rect, pad: f32) -> f32 {
+    let above: f32 = row.y - pad - box.y
+    if above < 0.0 { return above }
+    let below: f32 = row.y + row.h + pad - (box.y + box.h)
+    if below <= 0.0 { 0.0 } else if below < above { below } else { above }
+}
+
+/// Scroll `box` so `row` shows. True when it moved. Both must be laid out already.
+pub fn scroll_to_row(mut w: ui.Scene<Msg>, box: ui.Id, row: ui.Id, pad: f32) -> bool {
+    let .Some(b) = w.rect_of(box) else { return false }
+    let .Some(r) = w.rect_of(row) else { return false }
+    let dy: f32 = follow_dy(b, r, pad)
+    if dy == 0.0 { return false }
+    // The row is part of the content, so scrolling to it stays in range; the pad may not, and ui clamps that after layout.
+    let most: f32 = w.eph.scroll_of(box) + if dy > 0.0 { dy } else { 0.0 }
+    let moved: bool = w.eph.scroll_by(box, dy, most, w.now_ns)
+    if moved { w.scroll_moved = true; w.invalidate() }
+    moved
+}
+
+/// True when the row being edited is laid out but (partly) outside the note's scroll box.
+pub fn caret_hidden(s: State, w: ui.Scene<Msg>) -> bool {
+    if !s.act { return false }
+    let .Some(b) = w.rect_of(doc_id()) else { return false }
+    let .Some(r) = w.rect_of(line_id(s.foc)) else { return false }
+    follow_dy(b, r, 0.0) != 0.0
+}
+
+/// Bring what the last message moved into view, then forget it.
+pub fn follow(mut s: State, mut w: ui.Scene<Msg>) {
+    if s.follow_caret && s.act { let _ = scroll_to_row(mut w, doc_id(), line_id(s.foc), follow_pad()) }
+    if s.follow_tree && s.side_open {
+        let _ = scroll_to_row(mut w, files_id(), files_id().child("f${cursor_ix(s, tree_rows(s))}"), follow_pad())
+    }
+    s.follow_caret = false
+    s.follow_tree = false
+}
+
+/// Registry entries set aside per editor row: its nodes, field and key bindings (about 20), with slack.
+pub fn row_entries() -> u64 { 48u64 }
+
+/// `ui` keeps two registry entries per node, but key bindings use them too and an editor row binds many. Once it is
+/// full, new rows silently can't take focus or keys, so the caret vanishes. Call before every draw; it only grows.
+pub fn make_room(s: State, mut w: ui.Scene<Msg>) {
+    w.authority.reserve(2u64 * w.slab.shown.ghost_cap + row_entries() * (s.lines.len() + 1u64), 0u64)
+}

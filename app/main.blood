@@ -7,13 +7,13 @@ pub fn main() -> u8 {
         if want is .Some(rel) { cli_open(mut st, rel) }
         if parse_edit(std.os.args()) is .Some(ix) && st.has_note { st.activate(ix) }
         flush_out(mut st)
-        run_app(move st)
+        run_app(move st, parse_headless(std.os.args()))
     }
 }
 
 /// The body of `ui.app.run` with one addition: `Shell.on_close` keeps the window open on a close request
 /// (window close or Cmd+Q, which share EV_QUIT on macOS) and delivers `Msg.CloseReq` to the unsaved-changes guard.
-priv fn run_app(move st: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn run_app(move st: State, headless: bool) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     let _ = r.font(face_brand(), "app/assets/Astloch-Bold.ttf", 3u8)
@@ -28,7 +28,9 @@ priv fn run_app(move st: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys
         clean = false
         r.sh.clear()
         r.sh.window_with(ui.app.MAIN, "Bloodmark", ui.app.WindowSpec { kind: ui.app.WindowKind.Standard { initial_size: ui.app.Size { w: 1180.0, h: 780.0 }, min: .Some(ui.app.Size { w: 760.0, h: 480.0 }) } })
-        r.sh.on_close(Msg.CloseReq)
+        // A headless render ends by posting quit on every poll and writes its PNG on exit; guarding that close
+        // would hold a dirty note (the prompt opens instead) and never finish.
+        if !headless { r.sh.on_close(Msg.CloseReq) }
         r.reconcile_windows()
         if !opened {
             if !r.is_open(ui.app.MAIN) { clean = true; return 2u8 }
@@ -54,6 +56,7 @@ priv fn run_app(move st: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys
                     if move leased is .Some(lw) {
                         defer r.restore_slot(slot, move lw)
                         sync_focus(mut s, lw.session.scene)
+                        make_room(s, mut lw.session.scene)
                         let t0: u64 = std.sys.Clock.now()
                         s.mark_frame(t0)
                         draw(s, mut lw.session.scene.draft)
@@ -68,6 +71,7 @@ priv fn run_app(move st: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys
                         if move leased is .Some(lw) {
                             defer r.restore_slot(ix, move lw)
                             sync_live(mut s, lw.session.scene)
+                            if msg is .Follow { follow(mut s, mut lw.session.scene) }
                         }
                     }
                     let sink = r.begin_on_any(slot)
@@ -82,6 +86,8 @@ priv fn run_app(move st: State) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys
                     if s.foc_req == 4u8 { sink.focus(search_id()) }
                     if s.foc_req == 3u8 { sink.focus(ui.Id.none()) }
                     s.foc_req = 0u8
+                    // The row to show has no position until the next frame lays it out, so scroll to it one message later.
+                    if s.follow_caret || s.follow_tree { sink.after(std.time.millis(1), Msg.Follow) }
                     if s.quit { sink.quit() }
                     pump = r.end_on_any(slot, move sink)
                 }

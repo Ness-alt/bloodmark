@@ -27,6 +27,12 @@ pub fn parse_edit(args: Vec<str>) -> Option<u64> {
     .None
 }
 
+/// The `ui` host's offscreen render (`--headless-render <png>`): no window and nobody to answer a prompt.
+pub fn parse_headless(args: Vec<str>) -> bool {
+    for i in 0u64..args.len() { if args[i] == "--headless-render" { return true } }
+    false
+}
+
 /// Spaces and control bytes become `_` so a record always stays one line of `key=value` fields.
 pub fn line_safe(t: str) -> str {
     let out: str = ""

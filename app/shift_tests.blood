@@ -49,3 +49,85 @@ test "SH measure: how far the text moves when a task and a bullet are activated"
         assert (bul - 2.6).abs() <= 1.0
     }
 }
+
+test "SH a numbered item's text barely moves when activated, and a click lands on the character under it" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        // The test font draws a marker character 0.985px narrower than OpenMono's advance; with OpenMono the shift is 0.
+        assert (shift_of("# H\n\n1. x item\n", 1u64, 3u64) - 2.0 * 0.985).abs() <= 0.1
+        assert (shift_of("# H\n\n12. x item\n", 1u64, 4u64) - 3.0 * 0.985).abs() <= 0.1
+        let s = State.new()
+        s.note = core.Note.new("12. abcdef\n")
+        s.has_note = true
+        s.cur = "t.md"
+        s.rebuild()
+        s.px = body_x(s.side_open) + 4.0 + 4.0 * note_adv() + 3.0 * note_adv() + 1.0
+        s.click_at(0u64, 0u64)
+        assert s.foc == 0u64 && s.lines[0u64].selection.caret == 7u64
+    }
+}
+
+test "SH a long numbered item wraps at the same points in both views" {
+    let s = State.new()
+    s.note = core.Note.new("10. ${SCP}\n")
+    s.has_note = true
+    s.cur = "t.md"
+    s.rebuild()
+    let shown: Vec<str> = wrap_text(s.rl[0u64].text.clone(), note_cols(s.vw, s.side_open, line_indent(s.rl[0u64].clone())))
+    update_pure(mut s, Msg.Activate(0u64))
+    assert shown.len() > 1u64 && s.lines.len() == shown.len()
+    for k in 1u64..shown.len() { assert std.text.trim(s.lines[k].value.clone()) == std.text.trim(shown[k].clone()) }
+}
+
+priv fn sh_state(src: str) -> State {
+    let s = State.new()
+    s.note = core.Note.new(src.clone())
+    s.has_note = true
+    s.cur = "t.md"
+    s.rebuild()
+    s
+}
+
+test "SH a long nested item, and a long frontmatter line, wrap at the same points in both views" {
+    for src in ["- ${SCP}\n", "- a\n  - ${SCP}\n", "1. a\n   - b\n     - [ ] ${SCP}\n"] {
+        let s = sh_state(src.clone())
+        let li: u64 = s.rl.len() - 1u64
+        let shown: Vec<str> = wrap_text(s.rl[li].text.clone(), note_cols(s.vw, s.side_open, line_indent(s.rl[li].clone())))
+        update_pure(mut s, Msg.Activate(0u64))
+        assert shown.len() > 1u64 && s.lines.len() == shown.len() + li
+        for k in 1u64..shown.len() { assert std.text.trim(s.lines[li + k].value.clone()) == std.text.trim(shown[k].clone()) }
+        // Later rows are indented to the rendered text (a task's box is drawn narrower than three characters).
+        assert (s.seg_indent(li) - line_indent(s.rl[li].clone())).abs() <= 4.0
+    }
+    let f = sh_state("---\ntags: ${SCP}\n---\n\nx\n")
+    let shown: Vec<str> = front_wrap(f.rl[0u64].text.clone(), front_cols(f.vw, f.side_open, f.rl[0u64].text.clone()))
+    update_pure(mut f, Msg.Activate(0u64))
+    assert shown.len() > 1u64 && f.lines.len() == shown.len() + 2u64
+    for k in 0u64..shown.len() { assert std.text.trim(f.lines[k + 1u64].value.clone()) == std.text.trim(shown[k].clone()) }
+    update_pure(mut f, Msg.EscEdit)
+    assert !f.dirty()
+}
+
+test "SH the selected sidebar row's name starts where it would unselected" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        std.sys.Fs.make_dir_all("sandbox_notes/d")?
+        for n in ["a.md", "b.md", "d/c.md"] { std.sys.Fs.write("sandbox_notes/${n}", std.bytes.of_str("# n\n"))? }
+        let s = init_state()
+        let w = ui.Scene.open<Msg>(64, 1180.0, 780.0)
+        let sh = ui.Window.headless(.Dark)
+        let xs: Vec<Vec<f32>> = []
+        for sel in ["a.md", "b.md", "d"] {
+            s.tree_sel = sel.clone()
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let row: Vec<f32> = []
+            for i in 0u64..3u64 {
+                let id = files_id().child("f${i}")
+                let r = w.rect_of(id.child("name")) ?? (w.rect_of(id.child("b").child("name")) ?? ui.Rect { x: -1.0 - row.len().to_f32(), y: 0.0, w: 0.0, h: 0.0 })
+                assert r.x > 0.0
+                row.push(r.x)
+            }
+            xs.push(row)
+        }
+        for i in 0u64..3u64 { assert xs[0u64][i] == xs[1u64][i] && xs[1u64][i] == xs[2u64][i] }
+    }
+}

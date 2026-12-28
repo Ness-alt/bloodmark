@@ -1,0 +1,180 @@
+namespace app
+
+/// The Markdown prefix of one source line.
+/// `lead`: indentation and `>` quote markers. `mark`: end of the list bullet or number and its spaces (`lead` when the
+/// line is not a list item). `len`: end of the whole prefix, including a task box or heading `#`s.
+@derive(Copy)
+pub struct Prefix { lead: u64, mark: u64, len: u64, heading: bool }
+
+priv fn is_blank_byte(c: u8) -> bool { c == ' ' || c == '\t' }
+
+pub fn line_prefix(l: str) -> Prefix {
+    let n: u64 = l.len()
+    let at: u64 = 0u64
+    while at < n && is_blank_byte(l.byte(at)) { at = at + 1u64 }
+    while at < n && l.byte(at) == '>' {
+        at = at + 1u64
+        while at < n && is_blank_byte(l.byte(at)) { at = at + 1u64 }
+    }
+    let lead: u64 = at
+    let h: u64 = at
+    while h < n && l.byte(h) == '#' { h = h + 1u64 }
+    if h > at && h - at <= 6u64 && h < n && l.byte(h) == ' ' { return Prefix { lead, mark: lead, len: h + 1u64, heading: true } }
+    let list: bool = false
+    if at + 1u64 < n && (l.byte(at) == '-' || l.byte(at) == '*' || l.byte(at) == '+') && l.byte(at + 1u64) == ' ' {
+        at = at + 2u64
+        list = true
+    } else {
+        let d: u64 = at
+        while d < n && l.byte(d) >= '0' && l.byte(d) <= '9' { d = d + 1u64 }
+        if d > at && d + 1u64 < n && (l.byte(d) == '.' || l.byte(d) == ')') && l.byte(d + 1u64) == ' ' {
+            at = d + 2u64
+            list = true
+        }
+    }
+    let mark: u64 = lead
+    if list {
+        while at < n && l.byte(at) == ' ' { at = at + 1u64 }
+        mark = at
+        if at + 3u64 < n && l.byte(at) == '[' && l.byte(at + 2u64) == ']' && l.byte(at + 3u64) == ' ' && (l.byte(at + 1u64) == ' ' || l.byte(at + 1u64) == 'x' || l.byte(at + 1u64) == 'X') {
+            at = at + 4u64
+        }
+    }
+    Prefix { lead, mark, len: at, heading: false }
+}
+
+/// Bytes of Markdown syntax at the start of a source line: indent, `>` quotes, a heading `#`s, a list bullet or number, a task box.
+pub fn marker_len(l: str) -> u64 { line_prefix(l).len }
+
+/// Bytes of a numbered item's marker without its space (`12.` is 3), 0 for anything else.
+pub fn num_len(l: str) -> u64 {
+    let p: Prefix = line_prefix(l)
+    let d: u64 = p.lead
+    while d < p.mark && l.byte(d) >= '0' && l.byte(d) <= '9' { d = d + 1u64 }
+    if d == p.lead { 0u64 } else { d + 1u64 - p.lead }
+}
+
+/// A thematic break (`---`, `* * *`, `___`) from byte `from`: it looks like a bullet but is not a list item.
+priv fn is_rule_line(l: str, from: u64) -> bool {
+    if from >= l.len() { return false }
+    let c: u8 = l.byte(from)
+    if c != '-' && c != '*' && c != '_' { return false }
+    let n: u64 = 0u64
+    for i in from..l.len() {
+        if l.byte(i) == c { n = n + 1u64 } else if !is_blank_byte(l.byte(i)) { return false }
+    }
+    n >= 3u64
+}
+
+priv fn part(l: str, a: u64, b: u64) -> str {
+    let v: view str = l[a..b]
+    v.to_owned()
+}
+
+/// (number of `>` in the lead, bytes of indentation after the last one).
+priv fn depth_of(l: str, lead: u64) -> (u64, u64) {
+    let q: u64 = 0u64
+    let ind: u64 = 0u64
+    for i in 0u64..lead {
+        if l.byte(i) == '>' { q = q + 1u64; ind = 0u64 } else { ind = ind + 1u64 }
+    }
+    (q, ind)
+}
+
+/// The prefix of the item after list line `l`: same indentation and bullet, the next number, an unchecked task box.
+/// Empty when an ordered number is too long to be a list marker.
+priv fn next_item(l: str, p: Prefix) -> str {
+    let d: u64 = p.lead
+    while d < p.mark && l.byte(d) >= '0' && l.byte(d) <= '9' { d = d + 1u64 }
+    let out: str = part(l, 0u64, p.lead)
+    if d > p.lead {
+        if d - p.lead > 9u64 { return "" }
+        let n: u64 = part(l, p.lead, d).parse_u64() ?? 0u64
+        out.push("${n + 1u64}")
+    }
+    out.push(part(l, d, p.mark))
+    let rest: str = std.text.trim(part(l, p.mark, l.len()))
+    if p.len > p.mark || rest == "[ ]" || rest == "[x]" || rest == "[X]" { out.push("[ ] ") }
+    out
+}
+
+/// After Return ends an item or quote leaving `text`: true when words typed there would still be read as part of the line
+/// `above` (Markdown's lazy continuation), so a blank line has to go between. Not when `text` is itself a new item.
+pub fn needs_gap(above: str, text: str) -> bool {
+    if list_item(text) { return false }
+    let p: Prefix = line_prefix(above)
+    std.text.trim(part(above, p.lead, above.len())).len() > 0u64
+}
+
+/// True when the lines above leave a code fence open (a fence inside a list item or quote).
+priv fn in_fence(above: Vec<str>) -> bool {
+    let open: u8 = 0u8
+    for l in above {
+        let at: u64 = marker_len(l.clone())
+        if at + 3u64 > l.len() { continue }
+        let c: u8 = l.byte(at)
+        if (c == '`' || c == '~') && l.byte(at + 1u64) == c && l.byte(at + 2u64) == c {
+            if open == 0u8 { open = c } else if open == c { open = 0u8 }
+        }
+    }
+    open != 0u8
+}
+
+/// What Return does on a source line.
+pub enum Ret {
+    /// Split the line at the caret.
+    Plain
+    /// Split, and start the new line with this prefix.
+    Next(str)
+    /// The item is empty: replace the line with this text, caret at its end.
+    End(str)
+}
+
+/// Return on `line` with the caret `at` bytes in; `above` are the earlier lines of the same block.
+pub fn on_return(above: Vec<str>, line: str, at: u64) -> Ret {
+    // A block body drops trailing spaces, so an empty item reopened later reads as a bare `-` or `1.`. It is taken as
+    // one only at the start of a block or under another item: elsewhere a lone `-` underlines a heading.
+    let bare: Prefix = line_prefix("${line} ")
+    let listed: bool = above.len() == 0u64 || list_item(above[above.len() - 1u64].clone())
+    if at == line.len() && listed && !line.ends_with(" ") && bare.mark > bare.lead && bare.len == line.len() + 1u64 {
+        return on_marker(above, "${line} ", at + 1u64)
+    }
+    on_marker(above, line, at)
+}
+
+priv fn list_item(l: str) -> bool {
+    let p: Prefix = line_prefix(l)
+    p.mark > p.lead && !is_rule_line(l, p.lead)
+}
+
+priv fn on_marker(above: Vec<str>, line: str, at: u64) -> Ret {
+    let p: Prefix = line_prefix(line)
+    if p.heading || in_fence(above.clone()) { return Ret.Plain }
+    let (quotes, indent) = depth_of(line, p.lead)
+    let list: bool = list_item(line)
+    if !list && quotes == 0u64 { return Ret.Plain }
+    let end: u64 = if list { p.len } else { p.lead }
+    let rest: str = std.text.trim(part(line, end, line.len()))
+    let empty: bool = rest == "" || (list && p.len == p.mark && (rest == "[ ]" || rest == "[x]" || rest == "[X]"))
+    if at < end || (at == end && !empty) { return Ret.Plain }
+    if !empty {
+        if !list {
+            let q: str = part(line, 0u64, end)
+            return Ret.Next(if q.ends_with(">") { "${q} " } else { q })
+        }
+        let next: str = next_item(line, p)
+        return if next == "" { Ret.Plain } else { Ret.Next(next) }
+    }
+    if !list { return Ret.End("") }
+    // A nested empty item moves out one level: it becomes the next item of the nearest less-indented one.
+    let k: u64 = above.len()
+    while k > 0u64 {
+        k = k - 1u64
+        let up: str = above[k].clone()
+        let u: Prefix = line_prefix(up)
+        let (uq, ui_) = depth_of(up, u.lead)
+        if uq == quotes && ui_ < indent && list_item(up) { return Ret.End(next_item(up, u)) }
+    }
+    // Top level: drop the marker, keeping any quote prefix (a second Return then leaves the quote).
+    Ret.End(if quotes == 0u64 { "" } else { part(line, 0u64, p.lead) })
+}

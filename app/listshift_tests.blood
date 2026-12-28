@@ -43,3 +43,9 @@ test "LS task items keep their y and the next block stays put when the list is e
 test "LS a quote line keeps its y and the next block stays put when edited" {
     provide { std.sys.MemFs, std.sys.Clock.Live } { check_items("> quoted\n\ntail\n", 1u64) }
 }
+
+test "LS numbered items keep their y when edited" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        check_items("1. one\n2. two\n3. three\n\ntail\n", 3u64)
+    }
+}

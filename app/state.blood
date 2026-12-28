@@ -5,6 +5,7 @@ pub enum Msg {
     Click(u64, u64)
     Line(u64, ui.FieldChange)
     Enter(u64)
+    Split(u64)
     Back(u64)
     LineUp(u64)
     LineDown(u64)
@@ -23,6 +24,9 @@ pub enum Msg {
     GuardSave
     GuardDiscard
     GuardCancel
+    Follow
+    Overwrite
+    Reload
     More
     CloseReq
     Toggle(str)
@@ -70,8 +74,14 @@ pub struct State {
     new_err: str
     pend: Pend
     pend_path: str
+    follow_caret: bool
+    follow_tree: bool
+    caret_out: bool
+    base: str
+    clash: Option<core.Disk>
     act: bool
     act_ix: u64
+    below: bool
     orig: str
     pre: str
     post: str
@@ -118,8 +128,8 @@ pub fn page_blocks() -> u64 { 150u64 }
 pub fn State.new() -> State {
     State {
         files: [], open: [], filter: "", cur: "", tree_sel: "", note: core.Note.new(""), has_note: false, rl: [], snap: "", sig: [], shown: page_blocks(),
-        status: "", fatal: "", new_open: false, side_open: true, new_name: "", new_err: "", pend: .None, pend_path: "",
-        act: false, act_ix: 0u64, orig: "", pre: "", post: "", eol: "\n", eols: [], quit: false, lines: [], sl: [], vw: 1180.0, has_want: false, want: 0u64, foc: 0u64, fin: false, field_focus: false,
+        status: "", fatal: "", new_open: false, side_open: true, new_name: "", new_err: "", pend: .None, pend_path: "", follow_caret: false, follow_tree: false, caret_out: false, base: "", clash: .None,
+        act: false, act_ix: 0u64, below: false, orig: "", pre: "", post: "", eol: "\n", eols: [], quit: false, lines: [], sl: [], vw: 1180.0, has_want: false, want: 0u64, foc: 0u64, fin: false, field_focus: false,
         load_ns: 0u64, has_load: false, frames: [], fdur_ns: 0u64, now_ns: 0u64,
         hist: [], hix: 0u64, pend_hix: 0u64, pend_hit: false, pend_off: 0u64, foc_req: 0u8, out: [], last_err: "",
         ix: core.build_index([]), has_ix: false, mentions: [], searching: false, problems: false, lint: [], lint_memo: core.LintMemo.new(), lint_stale: false, query: "", hits: [], words: 0u64, px: 0.0,
@@ -302,23 +312,25 @@ pub fn task_line(l: str) -> bool {
 
 /// Text origin of a wrapped source line's rows after the first (px): the same marker indent the reading view uses.
 pub fn State.seg_indent(s: State, l: u64) -> f32 {
-    let .Some(sp) = s.note.span(s.act_ix) else { return 0.0 }
+    let .Some(sp) = s.act_span() else { return 0.0 }
     match sp.kind {
         .Quote => kind_indent(LK.Quote)
         // Measured text origin of rendered rows (the `[ ]` marker is narrower than 3 advances: 33.8px; the bullet is 8 + 1 advance).
-        .List => if task_line(s.src(l)) { 33.8 } else { kind_indent(LK.Bullet) }
+        .List => lead_px(s.src(l)) + if task_line(s.src(l)) { 33.8 } else { item_indent(s.src(l)) }
+        .Frontmatter => marker_len(s.src(l)).to_f32() * note_adv()
         _ => 0.0
     }
 }
 
 /// Column budget of a source line at the reading view's wrap width; 0 means do not wrap (code, frontmatter, raw).
 pub fn State.edit_cols(s: State, line: str) -> u64 {
-    let .Some(sp) = s.note.span(s.act_ix) else { return 0u64 }
+    let .Some(sp) = s.act_span() else { return 0u64 }
     match sp.kind {
         .Paragraph => note_cols(s.vw, s.side_open, 0.0)
         .Quote => note_cols(s.vw, s.side_open, kind_indent(LK.Quote))
-        .List => note_cols(s.vw, s.side_open, if task_line(line) { kind_indent(LK.Task) } else { kind_indent(LK.Bullet) })
+        .List => note_cols(s.vw, s.side_open, lead_px(line) + if task_line(line) { kind_indent(LK.Task) } else { item_indent(line) })
         .Heading => note_cols_adv(s.vw, s.side_open, 0.0, h_sz(sp.level) * 0.6)
+        .Frontmatter => front_cols(s.vw, s.side_open, line)
         _ => 0u64
     }
 }
@@ -381,7 +393,7 @@ pub fn seg_at(segs: Vec<str>, abs: u64) -> (u64, u64) {
 }
 
 priv fn State.segs_of(s: State, line: str) -> Vec<str> {
-    let ml: u64 = if s.note.span(s.act_ix) is .Some(sp) && sp.kind != core.BlockKind.Paragraph { marker_len(line.clone()) } else { 0u64 }
+    let ml: u64 = if s.act_span() is .Some(sp) && sp.kind != core.BlockKind.Paragraph { marker_len(line.clone()) } else { 0u64 }
     split_segs(line.clone(), ml, s.edit_cols(line.clone()))
 }
 
@@ -410,6 +422,22 @@ pub fn State.edit_dirty(s: State) -> bool { s.act && s.edit_text() != s.orig }
 
 pub fn State.dirty(s: State) -> bool { s.has_note && (s.note.is_dirty() || s.edit_dirty()) }
 
+/// True while a prompt is up: unsaved changes, or a note that changed on disk (which is drawn over the former).
+pub fn State.prompting(s: State) -> bool { !(s.pend is .None) || s.clash is .Some(_) }
+
+/// Reload is offered only when the conflict left readable text on disk.
+pub fn State.can_reload(s: State) -> bool {
+    let .Some(d) = s.clash else { return false }
+    d is .Text(_)
+}
+
+/// Remember the buffer as the text on disk. Called only right after a load, create or save: never on a keystroke.
+priv fn State.rebase(mut s: State) {
+    let tv: view str = s.note.text_view()
+    s.base = tv.to_owned()
+    s.clash = .None
+}
+
 priv fn State.values(s: State) -> Vec<str> {
     let out: Vec<str> = []
     for j in 0u64..s.lines.len() { out.push(s.lines[j].value.clone()) }
@@ -429,6 +457,7 @@ priv fn State.commit_quiet(mut s: State) -> bool {
     if changed { let _ = s.note.edit_active_body("${s.pre}${mid}${s.post}") }
     s.note.deactivate_block()
     s.act = false
+    s.below = false
     s.lines = []
     s.sl = []
     s.eols = []
@@ -441,6 +470,7 @@ priv fn State.commit_quiet(mut s: State) -> bool {
 
 priv fn State.reset_edit(mut s: State) {
     s.act = false
+    s.below = false
     s.lines = []
     s.sl = []
     s.eols = []
@@ -450,10 +480,16 @@ priv fn State.reset_edit(mut s: State) {
     s.has_want = false
 }
 
+/// The span being edited. A new block opened below block `act_ix` (`below`) is a paragraph until it is committed.
+pub fn State.act_span(s: State) -> Option<core.BlockSpan> {
+    let .Some(sp) = s.note.span(s.act_ix) else { return .None }
+    if s.below { .Some(core.BlockSpan { start: sp.start, end: sp.end, body_end: sp.body_end, kind: core.BlockKind.Paragraph, level: 0u8 }) } else { .Some(sp) }
+}
+
 /// Mount block `i` for editing (committing any other mounted block first).
 pub fn State.activate(mut s: State, i: u64) {
     if !s.has_note { return }
-    if s.act && s.act_ix == i { return }
+    if s.act && s.act_ix == i && !s.below { return }
     let .Some(sp) = s.note.span(i) else { return }
     let start: u64 = sp.start
     if s.act {
@@ -486,7 +522,9 @@ pub fn State.activate(mut s: State, i: u64) {
     s.post = postv.to_owned()
     let vals: Vec<str> = []
     let eols: Vec<str> = []
-    s.eol = "\n"
+    // A block with no line break of its own takes the one around it, so a split keeps a CRLF note CRLF.
+    let after: view str = tv[bs.body_end..tv.len()]
+    s.eol = if after.starts_with("\r\n") || (after.len() == 0u64 && bs.start >= 2u64 && tv.byte(bs.start - 2u64) == '\r') { "\r\n" } else { "\n" }
     let first: bool = true
     let pieces: Vec<str> = []
     for piece in body.split("\n") { pieces.push(piece.clone()) }
@@ -542,40 +580,8 @@ priv fn copy_live(mut s: State, w: ui.Scene<Msg>) {
 pub fn sync_live(mut s: State, w: ui.Scene<Msg>) {
     sync_focus(mut s, w)
     s.px = w.eph.pointer_x
+    s.caret_out = caret_hidden(s, w)
     copy_live(mut s, w)
-}
-
-/// Bytes of Markdown syntax at the start of a source line: indent, `>` quotes, a heading `#`s, a list bullet or number, a task box.
-pub fn marker_len(l: str) -> u64 {
-    let n: u64 = l.len()
-    let at: u64 = 0u64
-    while at < n && l.byte(at) == ' ' { at = at + 1u64 }
-    while at < n && l.byte(at) == '>' {
-        at = at + 1u64
-        while at < n && l.byte(at) == ' ' { at = at + 1u64 }
-    }
-    let h: u64 = at
-    while h < n && l.byte(h) == '#' { h = h + 1u64 }
-    if h > at && h - at <= 6u64 && h < n && l.byte(h) == ' ' { return h + 1u64 }
-    let list: bool = false
-    if at + 1u64 < n && (l.byte(at) == '-' || l.byte(at) == '*' || l.byte(at) == '+') && l.byte(at + 1u64) == ' ' {
-        at = at + 2u64
-        list = true
-    } else {
-        let d: u64 = at
-        while d < n && l.byte(d) >= '0' && l.byte(d) <= '9' { d = d + 1u64 }
-        if d > at && d + 1u64 < n && (l.byte(d) == '.' || l.byte(d) == ')') && l.byte(d + 1u64) == ' ' {
-            at = d + 2u64
-            list = true
-        }
-    }
-    if list {
-        while at < n && l.byte(at) == ' ' { at = at + 1u64 }
-        if at + 3u64 < n && l.byte(at) == '[' && l.byte(at + 2u64) == ']' && l.byte(at + 3u64) == ' ' && (l.byte(at + 1u64) == ' ' || l.byte(at + 1u64) == 'x' || l.byte(at + 1u64) == 'X') {
-            at = at + 4u64
-        }
-    }
-    at
 }
 
 /// Text origin x offset of a rendered kind inside the note column (marker or quote bar plus gap), px.
@@ -586,6 +592,23 @@ pub fn kind_indent(k: LK) -> f32 {
         .Quote => 13.0
         _ => 0.0
     }
+}
+
+/// `kind_indent` of a rendered line plus its list nesting: a numbered item's marker is as wide as its number.
+pub fn line_indent(ln: RLine) -> f32 {
+    ln.indent + if ln.kind is .Bullet && ln.num != "" { (ln.num.len() + 1u64).to_f32() * note_adv() } else { kind_indent(ln.kind) }
+}
+
+/// Width of the spaces before a nested item's marker.
+priv fn lead_px(l: str) -> f32 {
+    let p: Prefix = line_prefix(l)
+    if p.mark > p.lead { p.lead.to_f32() * note_adv() } else { 0.0 }
+}
+
+/// The same indent for a list source line that is not a task.
+priv fn item_indent(l: str) -> f32 {
+    let n: u64 = num_len(l)
+    if n > 0u64 { (n + 1u64).to_f32() * note_adv() } else { kind_indent(LK.Bullet) }
 }
 
 /// Byte offset reached from `from` in `text` after `cells` terminal cells.
@@ -609,6 +632,7 @@ priv fn State.put_caret(mut s: State, j: u64, col: u64) {
     s.want = j
     s.foc = j
     s.fin = false
+    s.follow_caret = true
 }
 
 /// Caret at byte `abs` of source line `l` (the row under it gets focus).
@@ -635,7 +659,7 @@ priv fn click_span(s: State, ri: u64) -> (u64, u64) {
 /// Terminal cells between the text origin of rendered line `ln` and the pointer x (0 when left of the origin).
 priv fn click_cells(px: f32, side_open: bool, ln: RLine) -> u64 {
     let adv: f32 = if ln.kind is .Heading { h_sz(ln.level) * 0.6 } else { note_adv() }
-    let org: f32 = body_x(side_open) + 4.0 + kind_indent(ln.kind)
+    let org: f32 = body_x(side_open) + 4.0 + line_indent(ln)
     if px > org { ((px - org) / adv).to_u64() } else { 0u64 }
 }
 
@@ -756,14 +780,78 @@ priv fn State.step_line(mut s: State, j: u64, down: bool) {
     if !down && j > 0u64 { s.put_caret(j - 1u64, col); return }
     let cur: u64 = s.act_ix
     if down && cur + 1u64 >= s.note.block_count() { return }
-    if !down && cur == 0u64 { return }
-    s.activate(if down { cur + 1u64 } else { cur - 1u64 })
+    if !down && cur == 0u64 && !s.below { return }
+    s.activate(if down { cur + 1u64 } else if s.below { cur } else { cur - 1u64 })
     if !s.act || s.lines.len() == 0u64 { return }
     s.put_caret(if down { 0u64 } else { s.lines.len() - 1u64 }, col)
 }
 
-/// Return: split source line of row `j` at the caret (a real newline).
-priv fn State.split_line(mut s: State, j: u64) {
+/// Return: continue a list or quote (see `on_return`), else split the source line of row `j` at the caret.
+priv fn State.return_key(mut s: State, j: u64) {
+    if j >= s.lines.len() { return }
+    if !s.continues() { s.split_line(j, ""); return }
+    let l: u64 = s.sl[j]
+    let v: str = s.src(l)
+    let c: u64 = s.seg_start(j) + s.lines[j].selection.caret
+    let above: Vec<str> = []
+    for k in 0u64..l { above.push(s.src(k)) }
+    match on_return(above, v.clone(), if c > v.len() { v.len() } else { c }) {
+        .Plain => { s.split_line(j, "") }
+        .Next(prefix) => { s.split_line(j, prefix) }
+        .End(text) => {
+            if text == "" && l + 1u64 == s.eols.len() && s.open_below(l) { return }
+            let gap: bool = l > 0u64 && needs_gap(s.src(l - 1u64), text)
+            s.reflow(l, text.clone(), text.len(), s.lines.len())
+            if gap { s.split_line(s.seg_lo(l), text) }
+        }
+    }
+}
+
+/// Return ended the list or quote on its last source line `l`: commit the lines above it, then edit a new, empty block
+/// below. `pre` holds the committed block and the blank line, so nothing is written unless something is typed.
+/// False (nothing done) when no text is left above.
+priv fn State.open_below(mut s: State, l: u64) -> bool {
+    let keep: u64 = l
+    while keep > 0u64 && !needs_gap(s.src(keep - 1u64), "") { keep = keep - 1u64 }
+    let .Some(old) = s.note.span(s.act_ix) else { return false }
+    if keep == 0u64 { return false }
+    let vals: Vec<str> = []
+    let eols: Vec<str> = []
+    for k in 0u64..keep {
+        vals.push(s.src(k))
+        eols.push(if k + 1u64 == keep { "" } else { s.eols[k].clone() })
+    }
+    s.eols = eols
+    s.layout(vals)
+    // A byte of the last kept line: finds the block again once the note is re-parsed.
+    let at: u64 = old.start + s.pre.len() + s.edit_text().len() - 1u64
+    let nl: str = s.eol.clone()
+    s.commit_edit()
+    let b: u64 = s.note.block_at(at)
+    if !s.note.activate_block(b) { return true }
+    s.act = true
+    s.act_ix = b
+    s.below = true
+    s.pre = "${s.note.block_body(b)}${nl}${nl}"
+    s.eols = [""]
+    s.layout([""])
+    s.put_caret(0u64, 0u64)
+    true
+}
+
+/// No continuation in code, frontmatter, tables or raw HTML. (`Other` also covers a blank block, which may continue.)
+priv fn State.continues(s: State) -> bool {
+    let .Some(sp) = s.act_span() else { return false }
+    match sp.kind {
+        .Code => false
+        .Frontmatter => false
+        .Other => std.text.trim(s.orig.clone()).len() == 0u64
+        _ => true
+    }
+}
+
+/// Split the source line of row `j` at the caret (a real newline); the new line starts with `prefix`.
+priv fn State.split_line(mut s: State, j: u64, prefix: str) {
     if j >= s.lines.len() { return }
     let l: u64 = s.sl[j]
     let v: str = s.src(l)
@@ -778,14 +866,14 @@ priv fn State.split_line(mut s: State, j: u64) {
     for k in 0u64..s.eols.len() {
         if k == l {
             out.push(lv.to_owned()); oe.push(left.clone())
-            out.push(rv.to_owned()); oe.push(own.clone())
+            out.push("${prefix}${rv.to_owned()}"); oe.push(own.clone())
         } else {
             out.push(s.src(k)); oe.push(s.eols[k].clone())
         }
     }
     s.eols = oe
     s.layout(out)
-    s.put_abs(l + 1u64, 0u64)
+    s.put_abs(l + 1u64, prefix.len())
 }
 
 /// Backspace at column 0 of row `j`. A continuation row deletes the byte before it in the same source line (joining across
@@ -857,6 +945,12 @@ priv fn State.key_back(mut s: State, j: u64) {
     let (a, b) = s.sel_of(j)
     if a != b { s.cut(j, a, b); return }
     if a > 0u64 { s.cut(j, s.lines[j].value.floor_char_boundary(a - 1u64), a); return }
+    if s.below && s.edit_text() == "" {
+        // Nothing typed in the new block: go back to the end of the block above it.
+        s.activate(s.act_ix)
+        if s.act && s.lines.len() > 0u64 { let n: u64 = s.lines.len() - 1u64; s.put_caret(n, s.lines[n].value.len()) }
+        return
+    }
     s.join_prev(j)
 }
 
@@ -1015,6 +1109,7 @@ pub fn do_open(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Cloc
     if r.is_err() { let e = r.err(); if e is .Some(x) { s.status = "open failed: ${err_text(x)}"; s.last_err = vault_reason(x) }; return false }
     let n: core.Note = r.ok() ?? core.Note.new("")
     s.note = n
+    s.rebase()
     s.has_note = true
     s.cur = path.clone()
     s.tree_sel = path.clone()
@@ -1172,6 +1267,7 @@ pub fn do_create(mut s: State, name: str) -> bool needs { std.sys.Fs } {
     if r.is_err() { let e = r.err(); if e is .Some(x) { s.new_err = err_text(x) }; return false }
     let n: core.Note = r.ok() ?? core.Note.new("")
     s.note = n
+    s.rebase()
     s.has_note = true
     s.cur = name.clone()
     s.tree_sel = name.clone()
@@ -1190,15 +1286,61 @@ pub fn do_create(mut s: State, name: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-/// Save the current note. True on success; on failure the error is shown and the note stays dirty.
+/// Save the current note. True on success. On failure the error is shown and the note stays dirty; if the file is
+/// not what was last read or written, nothing is written and the conflict prompt opens (`clash`).
 pub fn do_save(mut s: State) -> bool needs { std.sys.Fs } {
     if !s.has_note { return true }
     s.commit_edit()
-    let r = try core.vault_save(mut s.note, s.cur)
+    let expect: core.Disk = core.Disk.Text(s.base.clone())
+    save_expecting(mut s, expect)
+}
+
+priv fn save_expecting(mut s: State, expect: core.Disk) -> bool needs { std.sys.Fs } {
+    let r = try core.vault_save_checked(mut s.note, s.cur, expect)
     if r.is_err() { let e = r.err(); if e is .Some(x) { s.status = "save failed: ${err_text(x)}" }; return false }
-    s.status = "saved ${s.cur}"
+    let out: core.SaveOutcome = r.ok() ?? core.SaveOutcome.Saved
+    match move out {
+        .Conflict(found) => {
+            s.clash = .Some(found)
+            s.status = "not saved: ${s.cur} differs on disk"
+            false
+        }
+        .Saved => {
+            s.rebase()
+            s.status = "saved ${s.cur}"
+            s.relint_if_stale()
+            true
+        }
+    }
+}
+
+/// Write over exactly what the prompt reported. If the file moved on again, prompt again instead.
+priv fn overwrite_and_run(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(seen) = s.clash.clone() else { return }
+    s.commit_edit()
+    if save_expecting(mut s, seen) && !(s.pend is .None) { let _ = run_pending(mut s) }
+}
+
+/// Drop the edits, load what is on disk now, then run the held action. If the file can no longer be read, the
+/// edits are kept and the next save check reports what is there.
+priv fn reload_and_run(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    if !s.can_reload() { return }
+    let r = try core.vault_load(s.cur)
+    if r.is_err() {
+        let e = r.err()
+        if e is .Some(x) { s.status = "reload failed: ${err_text(x)}" }
+        let now = try core.vault_disk(s.cur)
+        if now.ok() is .Some(found) { s.clash = .Some(found) }
+        return
+    }
+    s.reset_edit()
+    s.note = r.ok() ?? core.Note.new("")
+    s.rebase()
+    s.status = "reloaded ${s.cur}"
+    s.rebuild()
+    s.reindex()
     s.relint_if_stale()
-    true
+    if !(s.pend is .None) { let _ = run_pending(mut s) }
 }
 
 /// Make sure the block containing byte `off` of the open note is within the rendered window.
@@ -1249,6 +1391,7 @@ priv fn discard_and_run(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
     if run_pending(mut s) { return }
     if !s.has_note || !loaded || s.cur != at { return }
     s.note = dn
+    s.rebase()
     s.rebuild()
     s.reindex()
     s.relint_if_stale()
@@ -1261,6 +1404,7 @@ pub fn is_pure(m: Msg) -> bool {
         .Click(_, _) => true
         .Line(_, _) => true
         .Enter(_) => true
+        .Split(_) => true
         .Back(_) => true
         .LineUp(_) => true
         .LineDown(_) => true
@@ -1272,6 +1416,7 @@ pub fn is_pure(m: Msg) -> bool {
         .NewToggle => true
         .NewName(_) => true
         .GuardCancel => true
+        .Follow => true
         .More => true
         .CloseReq => true
         .Undo => true
@@ -1295,8 +1440,9 @@ pub fn update_pure(mut s: State, move msg: Msg) {
     match move msg {
         .Activate(i) => { s.activate(i) }
         .Click(i, off) => { s.click_at(i, off) }
-        .Line(j, change) => { if j < s.lines.len() { s.foc = j; s.fin = false; let _ = s.lines[j].apply_change(change); s.after_edit(j) } }
-        .Enter(j) => { s.split_line(j) }
+        .Line(j, change) => { if j < s.lines.len() { s.foc = j; s.fin = false; let _ = s.lines[j].apply_change(change); s.after_edit(j); if s.caret_out { s.follow_caret = true } } }
+        .Enter(j) => { s.return_key(j) }
+        .Split(j) => { s.split_line(j, "") }
         .Back(j) => { s.key_back(j) }
         .LineUp(j) => { s.step_line(j, false) }
         .LineDown(j) => { s.step_line(j, true) }
@@ -1309,7 +1455,7 @@ pub fn update_pure(mut s: State, move msg: Msg) {
         .NewName(t) => { s.new_name = t; s.new_err = ""; s.fin = true }
         .GuardCancel => {
             if s.pend is .Open && s.has_note { s.tree_sel = s.cur.clone() }
-            s.pend = .None; s.pend_path = ""; s.pend_hit = false
+            s.pend = .None; s.pend_path = ""; s.pend_hit = false; s.clash = .None
         }
         .More => { s.shown = s.shown + page_blocks() }
         .Undo => {
@@ -1358,13 +1504,13 @@ pub fn update(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
             request_open(mut s, path.clone())
             if s.pend is .Open { s.pend_hit = true; s.pend_off = off } else if s.has_note && s.cur == path { s.reveal(off) }
         }
-        .TreeEnter => { if s.pend is .None && !s.field_focus { tree_enter(mut s) } }
-        .NavPrev => { if s.pend is .None && !s.field_focus { nav_step(mut s, false) } }
-        .NavNext => { if s.pend is .None && !s.field_focus { nav_step(mut s, true) } }
-        .TreeLeft(all) => { if s.pend is .None && !s.field_focus { nav_left(mut s, all) } }
-        .TreeRight(all) => { if s.pend is .None && !s.field_focus { nav_right(mut s, all) } }
-        .HistBack => { if s.pend is .None { hist_go(mut s, false) } }
-        .HistFwd => { if s.pend is .None { hist_go(mut s, true) } }
+        .TreeEnter => { if !s.prompting() && !s.field_focus { tree_enter(mut s) } }
+        .NavPrev => { if !s.prompting() && !s.field_focus { nav_step(mut s, false); s.follow_tree = true } }
+        .NavNext => { if !s.prompting() && !s.field_focus { nav_step(mut s, true); s.follow_tree = true } }
+        .TreeLeft(all) => { if !s.prompting() && !s.field_focus { nav_left(mut s, all); s.follow_tree = true } }
+        .TreeRight(all) => { if !s.prompting() && !s.field_focus { nav_right(mut s, all); s.follow_tree = true } }
+        .HistBack => { if !s.prompting() { hist_go(mut s, false) } }
+        .HistFwd => { if !s.prompting() { hist_go(mut s, true) } }
         .Save => { if do_save(mut s) && !(s.pend is .None) { let _ = run_pending(mut s) } }
         .NewCreate => {
             let name: str = s.new_name.clone()
@@ -1373,7 +1519,10 @@ pub fn update(mut s: State, move msg: Msg) needs { std.sys.Fs, std.sys.Clock } {
             if s.dirty() { s.pend = .New; s.pend_path = name } else { let _ = do_create(mut s, name) }
         }
         .GuardSave => { if do_save(mut s) { let _ = run_pending(mut s) } }
-        .GuardDiscard => { discard_and_run(mut s) }
+        // A conflict is only left through Overwrite, Reload or Cancel: a stale Discard click does nothing.
+        .GuardDiscard => { if s.clash is .None { discard_and_run(mut s) } }
+        .Overwrite => { overwrite_and_run(mut s) }
+        .Reload => { reload_and_run(mut s) }
         _ => {}
     }
 }

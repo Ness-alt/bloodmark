@@ -135,3 +135,46 @@ pub fn vault_save(mut n: Note, rel: str) needs { std.sys.Fs } fails { VaultError
     }
     n.dirty = false
 }
+
+/// What stands on disk at a note's path: its text, bytes that are not UTF-8, nothing, or something unreadable.
+@derive(Eq)
+pub enum Disk { Text(str), Binary(Vec<u8>), Missing, Unreadable }
+
+/// Result of `vault_save_checked`. `Conflict` carries what was found, for the next call's `expect`.
+pub enum SaveOutcome { Saved, Conflict(Disk) }
+
+priv fn disk_of(rel: str) -> Disk needs { std.sys.Fs } {
+    try {
+        let bytes: Vec<u8> = std.sys.Fs.read(full_path(rel))?
+        try { Disk.Text(std.text.from_utf8(bytes.clone())?) } catch { std.Malformed { .. } => Disk.Binary(bytes) }
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.NotFound { Disk.Missing } else { Disk.Unreadable },
+    }
+}
+
+/// What stands at `rel` now.
+pub fn vault_disk(rel: str) -> Disk needs { std.sys.Fs } fails { VaultError } {
+    guard(rel)?
+    disk_of(rel)
+}
+
+/// `vault_save` that refuses to destroy a change made by someone else. `expect` is what the caller believes is on
+/// disk (the last text it read or wrote, or the `Conflict` the user chose to overwrite).
+/// - disk already equals the buffer: nothing is written, the note is clean, `Saved`;
+/// - disk equals `expect`: saved as by `vault_save`;
+/// - anything else: nothing is written, the note is marked dirty, `Conflict(found)`.
+/// Not a lock: a change landing between this read and the rename inside `vault_save` is still overwritten.
+pub fn vault_save_checked(mut n: Note, rel: str, expect: Disk) -> SaveOutcome needs { std.sys.Fs } fails { VaultError } {
+    guard(rel)?
+    let found: Disk = disk_of(rel)
+    if found is .Text(t) && t == n.text {
+        n.dirty = false
+        return SaveOutcome.Saved
+    }
+    if found != expect {
+        n.dirty = true
+        return SaveOutcome.Conflict(found)
+    }
+    vault_save(mut n, rel)?
+    SaveOutcome.Saved
+}

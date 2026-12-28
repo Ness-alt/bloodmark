@@ -1,9 +1,10 @@
 stateDiagram-v2
     %% suite: guard
-    %% verdict: PROVED guard (42 states, 432 edges, depth 6)
+    %% verdict: PROVED guard (153 states, 1806 edges, depth 9)
     state "Clean" as Clean
     state "Dirty" as Dirty
     state "Prompting" as Prompting
+    state "Conflict" as Conflict
     state "Quitting" as Quitting
     [*] --> Clean
     Clean --> Dirty : Edit
@@ -14,6 +15,7 @@ stateDiagram-v2
     Clean --> Clean : Back
     Clean --> Clean : Fwd
     Clean --> Quitting : Quit
+    Clean --> Clean : DiskChange
     Dirty --> Dirty : Edit
     Dirty --> Clean : Save
     Dirty --> Dirty : SaveFail
@@ -22,6 +24,8 @@ stateDiagram-v2
     Dirty --> Prompting : Back
     Dirty --> Prompting : Fwd
     Dirty --> Prompting : Quit
+    Dirty --> Dirty : DiskChange
+    Clean --> Conflict : Save
     Prompting --> Prompting : Edit
     Prompting --> Clean : Save
     Prompting --> Prompting : SaveFail
@@ -34,7 +38,26 @@ stateDiagram-v2
     Prompting --> Prompting : PromptSaveFail
     Prompting --> Clean : PromptDiscard
     Prompting --> Dirty : PromptCancel
+    Prompting --> Prompting : DiskChange
     Prompting --> Quitting : Save
     Prompting --> Quitting : PromptSave
     Prompting --> Quitting : PromptDiscard
+    Dirty --> Conflict : Save
+    Conflict --> Conflict : Edit
+    Conflict --> Conflict : Save
+    Conflict --> Conflict : SaveFail
+    Conflict --> Conflict : Open
+    Conflict --> Conflict : New
+    Conflict --> Conflict : Back
+    Conflict --> Conflict : Fwd
+    Conflict --> Conflict : Quit
+    Conflict --> Conflict : DiskChange
+    Conflict --> Clean : Overwrite
+    Conflict --> Clean : Reload
+    Conflict --> Dirty : ConflictCancel
+    Prompting --> Conflict : Save
+    Prompting --> Conflict : PromptSave
+    Conflict --> Quitting : Overwrite
+    Conflict --> Quitting : Reload
+    Conflict --> Conflict : Overwrite
     Quitting --> [*]
