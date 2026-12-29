@@ -62,9 +62,10 @@ test "CA: click_at lands on the recorded (block, line, column)" {
         let (b, l, c) = ca_click(5u64, 0u64, 9999.0)
         assert b == 4u64 && l == 1u64 && c == 22u64
         let (b, l, c) = ca_click(6u64, 0u64, 330.0)
-        assert b == 5u64 && l == 1u64 && c == 3u64
+        // Code text starts 10px in, inside its box.
+        assert b == 5u64 && l == 1u64 && c == 2u64
         let (b, l, c) = ca_click(6u64, 7u64, 340.0)
-        assert b == 5u64 && l == 2u64 && c == 4u64
+        assert b == 5u64 && l == 2u64 && c == 3u64
         let (b, l, c) = ca_click(6u64, 7u64, 9999.0)
         assert b == 5u64 && l == 2u64 && c == 6u64
         let (b, l, c) = ca_click(6u64, 0u64, 9999.0)

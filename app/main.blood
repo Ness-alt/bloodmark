@@ -56,7 +56,7 @@ priv fn run_app(move st: State, headless: bool) -> u8 needs { ui.WindowHost, std
                     if move leased is .Some(lw) {
                         defer r.restore_slot(slot, move lw)
                         sync_focus(mut s, lw.session.scene)
-                        make_room(s, mut lw.session.scene)
+                        before_draw(mut s, mut lw.session.scene)
                         let t0: u64 = std.sys.Clock.now()
                         s.mark_frame(t0)
                         draw(s, mut lw.session.scene.draft)
@@ -87,7 +87,7 @@ priv fn run_app(move st: State, headless: bool) -> u8 needs { ui.WindowHost, std
                     if s.foc_req == 3u8 { sink.focus(ui.Id.none()) }
                     s.foc_req = 0u8
                     // The row to show has no position until the next frame lays it out, so scroll to it one message later.
-                    if s.follow_caret || s.follow_tree { sink.after(std.time.millis(1), Msg.Follow) }
+                    if s.follow_caret || s.follow_tree || s.follow_hit > 0u8 { sink.after(std.time.millis(1), Msg.Follow) }
                     if s.quit { sink.quit() }
                     pump = r.end_on_any(slot, move sink)
                 }

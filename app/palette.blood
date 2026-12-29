@@ -7,12 +7,12 @@ pub struct Rgb { r: u8, g: u8, b: u8 }
 pub fn Rgb.c(k: Rgb) -> ui.Color { ui.Color.srgb(k.r, k.g, k.b, 1.0) }
 
 /// Every colour in the app, as sRGB bytes. Role names: bg1 note canvas, bg2 chrome (top bar, sidebar, status bar), bg3 surface
-/// (search field, list panel, code, frontmatter, active block, chips); ui1 hairline, ui2 raised / button hover, ui3 edge;
+/// (search field, list panel, code, frontmatter, active block); ui1 hairline, ui2 raised / button hover, ui3 edge;
 /// sel selected row, hover hovered row; tx1 body, tx2 muted, tx3 faint (decoration only, never text), tx4 soft text;
 /// h1 / h2 / h4 heading colours (h2 also H3, h4 also H5-H6). `accent` is Bloodmark crimson: active states only.
 pub struct Pal {
     bg1: Rgb, bg2: Rgb, bg3: Rgb, ui1: Rgb, ui2: Rgb, ui3: Rgb, sel: Rgb, hover: Rgb
-    tx1: Rgb, tx2: Rgb, tx3: Rgb, tx4: Rgb, h1: Rgb, h2: Rgb, h4: Rgb, accent: Rgb, warn: Rgb, missing_edge: Rgb
+    tx1: Rgb, tx2: Rgb, tx3: Rgb, tx4: Rgb, h1: Rgb, h2: Rgb, h4: Rgb, link: Rgb, accent: Rgb, warn: Rgb
 }
 
 /// Bloodmark's own dark palette.
@@ -33,8 +33,8 @@ pub fn pal() -> Pal {
         h1: Rgb { r: 0xe8u8, g: 0x73u8, b: 0x5au8 }
         h2: Rgb { r: 0xd9u8, g: 0xa4u8, b: 0x6au8 }
         h4: Rgb { r: 0xc4u8, g: 0x95u8, b: 0x5fu8 }
+        link: Rgb { r: 0xd9u8, g: 0xa4u8, b: 0x6au8 }
         accent: Rgb { r: 214u8, g: 51u8, b: 90u8 }
         warn: Rgb { r: 240u8, g: 113u8, b: 120u8 }
-        missing_edge: Rgb { r: 74u8, g: 34u8, b: 40u8 }
     }
 }

@@ -3,16 +3,28 @@ namespace app
 @derive(Copy, Eq)
 pub enum LK { Para, Heading, Code, Quote, Bullet, Task, Raw, Rule, Front, Table }
 
-/// A wikilink shown under its line. `path` is the resolved vault path, or "" when the target is missing.
-/// `ext` marks an external (`http(s)`, `mailto:`, ...) link: it gets a muted, non-navigating chip.
+/// A link in a line's text. `path` is the resolved vault path, or "" when the target is missing.
+/// `ext` marks an external (`http(s)`, `mailto:`, ...) link: it is muted and opens nothing.
 pub struct RLink { label: str, target: str, path: str, ext: bool }
 
 /// An inline markdown link as parsed: its visible label and the destination as written.
 pub struct MdLink { label: str, dest: str }
 
+/// Inline styles of a `Span`, as bits.
+pub const S_BOLD: u8 = 1u8
+pub const S_EM: u8 = 2u8
+pub const S_DEL: u8 = 4u8
+pub const S_CODE: u8 = 8u8
+pub const S_LINK: u8 = 16u8
+
+/// Bytes `start..end` of a line's text drawn in style `bits`; with `S_LINK`, `link` indexes the line's `links`.
+@derive(Copy, Eq)
+pub struct Span { start: u64, end: u64, bits: u8, link: u64 = 0u64 }
+
 /// One rendered display line, derived from block `block` of the note. `num` is the marker of a numbered item (`3.`), else "".
 /// `indent` is how far (px) nesting in lists moves the line right: to where the text of the item around it starts in the source.
-pub struct RLine { block: u64, kind: LK, level: u8, quote: u8, text: str, links: Vec<RLink>, num: str = "", indent: f32 = 0.0 }
+/// `spans` are the styled parts of `text`; they may overlap (bold inside a link).
+pub struct RLine { block: u64, kind: LK, level: u8, quote: u8, text: str, links: Vec<RLink>, num: str = "", indent: f32 = 0.0, spans: Vec<Span> = [] }
 
 pub fn trim_nl(s: str) -> str {
     let n: u64 = s.len()
@@ -21,26 +33,45 @@ pub fn trim_nl(s: str) -> str {
     v.to_owned()
 }
 
-/// Inline markdown as plain text: emphasis and code markers are dropped (`md` emits only the inner text), a link shows
-/// its label, and each link is also appended to `mls`.
-priv fn inline_plain(mut sc: md.Inlines, d: [u8], mut mls: Vec<MdLink>) -> str {
+priv fn tag_bit(t: md.Tag) -> u8 {
+    match t { .Strong => S_BOLD, .Em => S_EM, .Del => S_DEL }
+}
+
+/// Inline markdown as plain text: emphasis and code markers are dropped (`md` emits only the inner text) and become
+/// `spans`; a link shows its label (its destination when that is empty) and is also appended to `mls`, which its span indexes.
+priv fn inline_plain(mut sc: md.Inlines, d: [u8], mut mls: Vec<MdLink>, mut spans: Vec<Span>) -> str {
     let out: str = ""
     let lstart: u64 = 0u64
     let ldest: str = ""
+    let open: Vec<u64> = []
     sc.parse(d, |inl: md.Inline| {
         match inl {
             .Text { text } => out.push(std.text.from_utf8_lossy(text))
-            .Code { text } => out.push(std.text.from_utf8_lossy(text))
+            .Code { text } => {
+                let at: u64 = out.len()
+                out.push(std.text.from_utf8_lossy(text))
+                spans.push(Span { start: at, end: out.len(), bits: S_CODE })
+            }
+            .Open { .. } => open.push(out.len())
+            .Close { tag } => {
+                if open.len() > 0u64 {
+                    spans.push(Span { start: open[open.len() - 1u64], end: out.len(), bits: tag_bit(tag) })
+                    open.truncate(open.len() - 1u64)
+                }
+            }
             .Link { dest, .. } => {
                 lstart = out.len()
                 ldest = std.text.from_utf8_lossy(dest)
             }
             .EndLink => {
+                if out.len() == lstart { out.push(ldest.clone()) }
                 let lv: view str = out[lstart..out.len()]
+                spans.push(Span { start: lstart, end: out.len(), bits: S_LINK, link: mls.len() })
                 mls.push(MdLink { label: lv.to_owned(), dest: ldest.clone() })
             }
             .Autolink { text, .. } => {
                 let t: str = std.text.from_utf8_lossy(text)
+                spans.push(Span { start: out.len(), end: out.len() + t.len(), bits: S_LINK, link: mls.len() })
                 out.push(t.clone())
                 mls.push(MdLink { label: t.clone(), dest: t })
             }
@@ -51,12 +82,30 @@ priv fn inline_plain(mut sc: md.Inlines, d: [u8], mut mls: Vec<MdLink>) -> str {
     out
 }
 
-/// Text with wikilinks replaced by their label, plus the links in order.
-pub fn split_links(plain: str, files: Vec<str>) -> (str, Vec<RLink>) {
+/// `spans` after bytes `a..b` of the text became `n` bytes: later positions shift, ones inside snap to the new edges.
+priv fn shift_spans(mut spans: Vec<Span>, a: u64, b: u64, n: u64) {
+    for k in 0u64..spans.len() {
+        let s: Span = spans[k]
+        s.start = if s.start >= b { s.start - b + a + n } else if s.start > a { a } else { s.start }
+        s.end = if s.end >= b { s.end - b + a + n } else if s.end > a { a + n } else { s.end }
+        spans[k] = s
+    }
+}
+
+/// Text with wikilinks replaced by their label, plus the links in order. `spans` is moved along and gains one per link;
+/// the links already in it (markdown ones) are renumbered to follow the wikilinks. `[[...]]` inside code stays as typed.
+pub fn split_links(plain: str, files: Vec<str>, mut spans: Vec<Span>) -> (str, Vec<RLink>) {
     let links: Vec<RLink> = []
     let disp: str = ""
     let at: u64 = 0u64
+    let found: Vec<Span> = []
     for w in core.find_wikilinks(plain) {
+        // `spans` is in `disp` coordinates up to here, so compare with where this link will land.
+        let from: u64 = disp.len() + (w.start - at)
+        let to: u64 = from + (w.end - w.start)
+        let code: bool = false
+        for s in spans { if s.bits == S_CODE && s.start <= from && s.end >= to { code = true } }
+        if code { continue }
         let pre: view str = plain[at..w.start]
         disp.push(pre)
         let tv: view str = plain[w.target_start..w.target_end]
@@ -65,19 +114,46 @@ pub fn split_links(plain: str, files: Vec<str>) -> (str, Vec<RLink>) {
         let av: view str = plain[w.alias_start..w.alias_end]
         let label: str = if w.has_alias { av.to_owned() } else if target.len() > 0u64 { target.clone() } else { hv.to_owned() }
         disp.push(label.clone())
+        shift_spans(mut spans, from, to, label.len())
+        found.push(Span { start: from, end: from + label.len(), bits: S_LINK, link: links.len() })
         let path: str = core.resolve_link(files, target.clone())
         links.push(RLink { label, target, path, ext: false })
         at = w.end
     }
     let rest: view str = plain[at..plain.len()]
     disp.push(rest)
+    for k in 0u64..spans.len() {
+        if spans[k].bits == S_LINK { spans[k].link = spans[k].link + links.len() }
+    }
+    for f in found { spans.push(f) }
     (disp, links)
+}
+
+/// Bytes `a..b` of a line cut into consecutive pieces of one style each. `link` is that of the innermost link.
+pub fn style_runs(spans: Vec<Span>, a: u64, b: u64) -> Vec<Span> {
+    let near: Vec<Span> = []
+    for s in spans { if s.start < b && s.end > a && s.start < s.end { near.push(s) } }
+    let out: Vec<Span> = []
+    let p: u64 = a
+    while p < b {
+        let r: Span = Span { start: p, end: b, bits: 0u8 }
+        for s in near {
+            if s.start <= p && s.end > p {
+                r.bits = r.bits | s.bits
+                if s.bits == S_LINK { r.link = s.link }
+                if s.end < r.end { r.end = s.end }
+            } else if s.start > p && s.start < r.end { r.end = s.start }
+        }
+        out.push(r)
+        p = r.end
+    }
+    out
 }
 
 /// True for a destination that leaves the vault: `scheme://...` or `mailto:`.
 pub fn is_external(dest: str) -> bool { dest.contains("://") || dest.starts_with("mailto:") }
 
-/// Chip for a markdown link. A relative `.md` destination is resolved against `cur`'s folder (`core.resolve_rel`);
+/// Target of a markdown link. A relative `.md` destination is resolved against `cur`'s folder (`core.resolve_rel`);
 /// it is navigable only when the resolved path is in `files`. External links never navigate (the app is offline).
 pub fn md_link(files: Vec<str>, cur: str, m: MdLink) -> RLink {
     if is_external(m.dest.clone()) { return RLink { label: m.label.clone(), target: m.dest.clone(), path: "", ext: true } }
@@ -89,14 +165,14 @@ pub fn md_link(files: Vec<str>, cur: str, m: MdLink) -> RLink {
     RLink { label: m.label.clone(), target: m.dest.clone(), path: hit, ext: false }
 }
 
-priv fn push_line(mut out: Vec<RLine>, block: u64, kind: LK, level: u8, quote: u8, plain: str, files: Vec<str>, cur: str, mls: Vec<MdLink>) {
+priv fn push_line(mut out: Vec<RLine>, block: u64, kind: LK, level: u8, quote: u8, plain: str, files: Vec<str>, cur: str, mls: Vec<MdLink>, move spans: Vec<Span>) {
     if kind is .Code || kind is .Raw || kind is .Front || kind is .Table {
         out.push(RLine { block, kind, level, quote, text: trim_nl(plain), links: [] })
         return
     }
-    let (text, links) = split_links(plain, files)
+    let (text, links) = split_links(plain, files, mut spans)
     for m in mls { links.push(md_link(files, cur, m)) }
-    out.push(RLine { block, kind, level, quote, text, links })
+    out.push(RLine { block, kind, level, quote, text, links, spans })
 }
 
 /// A table row's cells as plain text (links reduced to their labels, markers dropped), re-joined as `| a | b |` with `|` escaped.
@@ -105,7 +181,8 @@ priv fn table_row_plain(row: str, mut sc: md.Inlines) -> str {
     for c in table_cells(row) {
         let junk: Vec<MdLink> = []
         let bytes = std.bytes.of_str(c)
-        let t: str = inline_plain(mut sc, bytes.view_of(), mut junk)
+        let plain: Vec<Span> = []
+        let t: str = inline_plain(mut sc, bytes.view_of(), mut junk, mut plain)
         out.push(" ${std.text.replace(t, "|", "\\|")} |")
     }
     out
@@ -203,8 +280,9 @@ pub fn render_block_in(src: str, block: u64, files: Vec<str>, cur: str, mut out:
                 .EndList { count, .. } => { lv_w.truncate(if lv_w.len() > count { lv_w.len() - count } else { 0u64 }) }
                 .Heading { level, text } => {
                     let mls: Vec<MdLink> = []
-                    let plain: str = inline_plain(mut sc, text.slice(batch.text), mut mls)
-                    push_line(mut out, block, .Heading, level.to_u8(), qd.to_u8(), plain, files, cur, mls)
+                    let spans: Vec<Span> = []
+                    let plain: str = inline_plain(mut sc, text.slice(batch.text), mut mls, mut spans)
+                    push_line(mut out, block, .Heading, level.to_u8(), qd.to_u8(), plain, files, cur, mls, move spans)
                 }
                 .Para { text, .. } => {
                     let k: LK = if bullet && task > 0u8 { .Task } else if bullet { .Bullet } else if qd > 0u64 { .Quote } else { .Para }
@@ -212,15 +290,16 @@ pub fn render_block_in(src: str, block: u64, files: Vec<str>, cur: str, mut out:
                     bullet = false
                     task = 0u8
                     let mls: Vec<MdLink> = []
-                    let plain: str = inline_plain(mut sc, text.slice(batch.text), mut mls)
-                    push_line(mut out, block, k, lv, qd.to_u8(), plain, files, cur, mls)
+                    let spans: Vec<Span> = []
+                    let plain: str = inline_plain(mut sc, text.slice(batch.text), mut mls, mut spans)
+                    push_line(mut out, block, k, lv, qd.to_u8(), plain, files, cur, mls, move spans)
                     if k is .Bullet { out[out.len() - 1u64].num = num.clone() }
                 }
                 .Code { text, .. } => {
-                    push_line(mut out, block, .Code, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files, cur, [])
+                    push_line(mut out, block, .Code, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files, cur, [], [])
                 }
                 .Raw { text } => {
-                    push_line(mut out, block, .Raw, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files, cur, [])
+                    push_line(mut out, block, .Raw, 0u8, qd.to_u8(), std.text.from_utf8_lossy(text.slice(batch.text)), files, cur, [], [])
                 }
                 .Table { text, .. } => {
                     let head: bool = true
@@ -228,11 +307,11 @@ pub fn render_block_in(src: str, block: u64, files: Vec<str>, cur: str, mut out:
                         let row: str = trim_nl(r.clone())
                         if row.len() == 0u64 || is_sep_row(row.clone()) { continue }
                         let plain: str = table_row_plain(row, mut sc)
-                        push_line(mut out, block, .Table, if head { 1u8 } else { 0u8 }, qd.to_u8(), plain, files, cur, [])
+                        push_line(mut out, block, .Table, if head { 1u8 } else { 0u8 }, qd.to_u8(), plain, files, cur, [], [])
                         head = false
                     }
                 }
-                .Rule => { push_line(mut out, block, .Rule, 0u8, qd.to_u8(), "", files, cur, []) }
+                .Rule => { push_line(mut out, block, .Rule, 0u8, qd.to_u8(), "", files, cur, [], []) }
                 _ => {}
             }
             // An item's own first line carries the marker, so it sits at its parent's text; anything else in the item at its own.

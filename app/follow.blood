@@ -21,8 +21,13 @@ pub fn follow_dy(box: ui.Rect, row: ui.Rect, pad: f32) -> f32 {
 
 /// Scroll `box` so `row` shows. True when it moved. Both must be laid out already.
 pub fn scroll_to_row(mut w: ui.Scene<Msg>, box: ui.Id, row: ui.Id, pad: f32) -> bool {
-    let .Some(b) = w.rect_of(box) else { return false }
     let .Some(r) = w.rect_of(row) else { return false }
+    scroll_to_rect(mut w, box, r, pad)
+}
+
+/// Scroll `box` so `r`, a part of its content, shows.
+priv fn scroll_to_rect(mut w: ui.Scene<Msg>, box: ui.Id, r: ui.Rect, pad: f32) -> bool {
+    let .Some(b) = w.rect_of(box) else { return false }
     let dy: f32 = follow_dy(b, r, pad)
     if dy == 0.0 { return false }
     // The row is part of the content, so scrolling to it stays in range; the pad may not, and ui clamps that after layout.
@@ -40,21 +45,54 @@ pub fn caret_hidden(s: State, w: ui.Scene<Msg>) -> bool {
     follow_dy(b, r, 0.0) != 0.0
 }
 
+/// Node of rendered line `i` of the note.
+pub fn rline_id(s: State, i: u64) -> ui.Id {
+    if s.rl[i].kind is .Front {
+        let j: u64 = i
+        while j > 0u64 && s.rl[j - 1u64].block == s.rl[i].block { j = j - 1u64 }
+        return doc_id().child("fm${j}").child("t${i}w0")
+    }
+    doc_id().child(if s.rl[i].indent == 0.0 { "l${i}" } else { "n${i}" })
+}
+
+/// Space kept around a search hit: enough to see what comes before and after it, px.
+pub fn hit_pad() -> f32 { 120.0 }
+
+/// Scroll to the search hit. The note it is in may have only just been opened, so it can take a frame to be laid out.
+priv fn follow_hit(mut s: State, mut w: ui.Scene<Msg>) {
+    let .Some((i, frac)) = s.hit_spot(s.hit_off) else { s.follow_hit = 0u8; return }
+    let .Some(r) = w.rect_of(rline_id(s, i)) else { s.follow_hit = s.follow_hit - 1u8; return }
+    // A row can be a long paragraph or a whole code block, so aim at the hit's line in it.
+    let h: f32 = row_h(body_sz())
+    let _ = scroll_to_rect(mut w, doc_id(), ui.Rect { x: r.x, y: r.y + frac * (if r.h > h { r.h - h } else { 0.0 }), w: r.w, h: if r.h < h { r.h } else { h } }, hit_pad())
+    s.follow_hit = 0u8
+}
+
 /// Bring what the last message moved into view, then forget it.
 pub fn follow(mut s: State, mut w: ui.Scene<Msg>) {
     if s.follow_caret && s.act { let _ = scroll_to_row(mut w, doc_id(), line_id(s.foc), follow_pad()) }
     if s.follow_tree && s.side_open {
         let _ = scroll_to_row(mut w, files_id(), files_id().child("f${cursor_ix(s, tree_rows(s))}"), follow_pad())
     }
+    if s.follow_hit > 0u8 { follow_hit(mut s, mut w) }
     s.follow_caret = false
     s.follow_tree = false
+}
+
+/// Call before every draw: a newly opened note starts at its top (`ui` keeps the offset by node, not by note).
+pub fn before_draw(mut s: State, mut w: ui.Scene<Msg>) {
+    make_room(s, mut w)
+    if !s.to_top { return }
+    s.to_top = false
+    let at: f32 = w.eph.scroll_of(doc_id())
+    if at > 0.0 && w.eph.scroll_by(doc_id(), -at, at, w.now_ns) { w.scroll_moved = true }
 }
 
 /// Registry entries set aside per editor row: its nodes, field and key bindings (about 20), with slack.
 pub fn row_entries() -> u64 { 48u64 }
 
 /// `ui` keeps two registry entries per node, but key bindings use them too and an editor row binds many. Once it is
-/// full, new rows silently can't take focus or keys, so the caret vanishes. Call before every draw; it only grows.
+/// full, new rows silently can't take focus or keys, so the caret vanishes. It only grows.
 pub fn make_room(s: State, mut w: ui.Scene<Msg>) {
     w.authority.reserve(2u64 * w.slab.shown.ghost_cap + row_entries() * (s.lines.len() + 1u64), 0u64)
 }

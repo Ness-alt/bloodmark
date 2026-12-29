@@ -76,6 +76,11 @@ pub struct State {
     pend_path: str
     follow_caret: bool
     follow_tree: bool
+    /// Frames left to wait for the block at `hit_off` to be laid out so it can be scrolled to; 0 when there is none.
+    follow_hit: u8
+    /// Another note was opened: show it from its top.
+    to_top: bool
+    hit_off: u64
     caret_out: bool
     base: str
     clash: Option<core.Disk>
@@ -128,7 +133,7 @@ pub fn page_blocks() -> u64 { 150u64 }
 pub fn State.new() -> State {
     State {
         files: [], open: [], filter: "", cur: "", tree_sel: "", note: core.Note.new(""), has_note: false, rl: [], snap: "", sig: [], shown: page_blocks(),
-        status: "", fatal: "", new_open: false, side_open: true, new_name: "", new_err: "", pend: .None, pend_path: "", follow_caret: false, follow_tree: false, caret_out: false, base: "", clash: .None,
+        status: "", fatal: "", new_open: false, side_open: true, new_name: "", new_err: "", pend: .None, pend_path: "", follow_caret: false, follow_tree: false, follow_hit: 0u8, to_top: false, hit_off: 0u64, caret_out: false, base: "", clash: .None,
         act: false, act_ix: 0u64, below: false, orig: "", pre: "", post: "", eol: "\n", eols: [], quit: false, lines: [], sl: [], vw: 1180.0, has_want: false, want: 0u64, foc: 0u64, fin: false, field_focus: false,
         load_ns: 0u64, has_load: false, frames: [], fdur_ns: 0u64, now_ns: 0u64,
         hist: [], hix: 0u64, pend_hix: 0u64, pend_hit: false, pend_off: 0u64, foc_req: 0u8, out: [], last_err: "",
@@ -590,6 +595,7 @@ pub fn kind_indent(k: LK) -> f32 {
         .Bullet => 8.0 + note_adv()
         .Task => 8.0 + 3.0 * note_adv()
         .Quote => 13.0
+        .Code => 10.0
         _ => 0.0
     }
 }
@@ -760,6 +766,8 @@ pub fn State.click_at(mut s: State, ri: u64, off: u64) {
     let ln: RLine = s.rl[ri].clone()
     let (lo, hi) = click_span(s, ri)
     let inl: u64 = advance_cells(ln.text.clone(), off, click_cells(s.px, s.side_open, ln.clone()))
+    // A click past the end of a row stays on that row.
+    for (a, b) in line_rows(ln.clone(), s.vw, s.side_open) { if a == off && inl > b { inl = b } }
     let (before, total) = click_weights(s, lo, hi, ri)
     let (nl, ls) = click_line_of(ln.text.clone(), off)
     s.activate(ln.block)
@@ -1111,6 +1119,7 @@ pub fn do_open(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Cloc
     s.note = n
     s.rebase()
     s.has_note = true
+    s.to_top = s.to_top || s.cur != path
     s.cur = path.clone()
     s.tree_sel = path.clone()
     expand_ancestors(mut s, path.clone())
@@ -1343,10 +1352,53 @@ priv fn reload_and_run(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
     if !(s.pend is .None) { let _ = run_pending(mut s) }
 }
 
-/// Make sure the block containing byte `off` of the open note is within the rendered window.
+/// Make sure the block containing byte `off` of the open note is within the rendered window, and scroll to it.
 priv fn State.reveal(mut s: State, off: u64) {
     let b: u64 = s.note.block_at(off)
     if b >= s.shown { s.shown = b + page_blocks() }
+    s.hit_off = off
+    s.follow_hit = 3u8
+}
+
+/// The rendered row that shows byte `off` of the note, and how far down that row it is (0 to 1).
+pub fn State.hit_spot(s: State, off: u64) -> Option<(u64, f32)> {
+    let b: u64 = s.note.block_at(off)
+    let .Some(sp) = s.note.span(b) else { return .None }
+    let lo: u64 = 0u64
+    while lo < s.rl.len() && s.rl[lo].block < b { lo = lo + 1u64 }
+    if lo == s.rl.len() || s.rl[lo].block != b { return .None }
+    let (_, hi) = click_span(s, lo)
+    let body: str = s.note.block_body(b).clone()
+    let rel: u64 = if off > sp.start { off - sp.start } else { 0u64 }
+    if rel > body.len() { rel = body.len() }
+    // Source lines that have a row of their own; when they match the rows one to one, the hit's line gives the row.
+    let kind: LK = s.rl[lo].kind
+    let own: u64 = 0u64
+    let row: u64 = 0u64
+    let frac: f32 = 0.0
+    let at: u64 = 0u64
+    for l in body.split("\n") {
+        let line: str = trim_nl(l.clone())
+        let shows: bool = if kind is .Front { line.len() > 0u64 && line != "---" && line != "..." }
+            else if kind is .Table { line.len() > 0u64 && !is_sep_row(line.clone()) }
+            else { line.len() > marker_len(line.clone()) }
+        if shows {
+            if at <= rel { row = own; frac = if rel - at < l.len() { (rel - at).to_f32() / l.len().to_f32() } else { 0.0 } }
+            own = own + 1u64
+        }
+        at = at + l.len() + 1u64
+    }
+    if own == hi - lo { return .Some((lo + row, frac)) }
+    // Otherwise (one row for several lines, or the reverse) go by position in the block.
+    let (_, total) = click_weights(s, lo, hi, lo)
+    let want: f32 = if body.len() == 0u64 { 0.0 } else { rel.to_f32() / body.len().to_f32() * total.to_f32() }
+    let sum: f32 = 0.0
+    for k in lo..hi {
+        let n: f32 = s.rl[k].text.len().to_f32()
+        if want < sum + n || k + 1u64 == hi { return .Some((k, if n > 0.0 && want < sum + n { (want - sum) / n } else { 0.0 })) }
+        sum = sum + n
+    }
+    .None
 }
 
 /// Run the action held behind the prompt. True when it succeeded.

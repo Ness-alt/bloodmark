@@ -8,11 +8,12 @@ No network access, no telemetry and no subprocesses. The app only reads and writ
 
 ## Features
 - **Reading and editing:** a rendered reading view. Click any line to edit its block in place, with no panel and no layout jump; the caret lands where you clicked. Long lines wrap while you edit, at the same points as the reading view. Return splits a line and continues lists and quotes (same indent and marker, next number, unchecked task box); Return on an empty last item closes the list and starts a new paragraph below it, or moves a nested item out a level; Shift+Return is always a plain split. Backspace at the start of a line joins it to the one above, ↑/↓ move across rows, lines and into the neighbouring block, Esc finishes, and each block edit is one undo step.
-- **Markdown links:** `[text](path.md)` shows its label with a chip. Relative paths resolve against the note's folder, missing targets are flagged, and external links are shown but never opened.
+- **Inline styles:** bold, emphasis, strikethrough and code are styled inside the text.
+- **Markdown links:** `[text](path.md)` shows its label in the text; click it to open the note. Relative paths resolve against the note's folder, missing targets are red, and external links are shown but never opened.
 - **Tasks:** `- [ ]` and `- [x]` render as `[ ]` / `[x]` markers.
-- **Wikilinks:** `[[note]]`, `[[note|alias]]` and `[[note#heading]]` render as chips. Missing targets are flagged.
+- **Wikilinks:** `[[note]]`, `[[note|alias]]` and `[[note#heading]]` are clickable in the text. Missing targets are red.
 - **Backlinks:** a "Linked mentions" list under each note.
-- **Search:** full-text vault search (⌘⇧F) that ignores case and accents.
+- **Search:** full-text vault search (⌘⇧F) that ignores case and accents. Clicking a result opens the note at the match.
 - **Splash:** launch shows the Bloodmark wordmark and tagline with the cursor on `welcome.md`; Return or a click opens a note. `--open <note>` skips it.
 - **Sidebar:** a note tree with a filter field, history back/forward, and a guarded New Note.
 - **Unsaved-changes prompt:** Save / Discard / Cancel whenever you switch notes or quit with edits.
@@ -78,12 +79,9 @@ blood build -o /tmp/bloodmark app.main
 - **Smoke rig:** `scripts/smoke_rig.py` runs offscreen renders and timings.
 
 ## Limits
-- **Block editing:** Blood's `ui` (as of 0.0.25) has no multi-line input the app can drive, so a block is edited as one stock text field per wrapped row, with the app handling the wrap and row-crossing keys. You can't select text across rows, input-method composition across a row join isn't handled, code blocks don't wrap, and lines with inline markup may wrap at slightly different points than the reading view. Task text shifts about 24px right when you start editing, because the `- [ ] ` source is shown.
+- **Block editing:** a block is edited as one stock `ui` text field per wrapped row, with the app handling the wrap and row-crossing keys. You can't select text across rows, input-method composition across a row join isn't handled, code blocks don't wrap while you edit them, and lines with inline markup may wrap at slightly different points than the reading view. Task text shifts about 24px right when you start editing, because the `- [ ] ` source is shown.
 - **Lists:** adding an item in the middle of a numbered list doesn't renumber the later ones in the file. The reading view still counts up correctly.
-- **Link chips while editing:** only wikilink chips stay visible; markdown-link chips return when you finish the block.
-- **Links:** wikilinks appear as chips under their line, because `ui` has no inline styled text.
-- **Search results:** clicking a result opens the note but doesn't scroll to the match.
-- **Note type:** `ui` has no line-height or inline-style control, so lines use the face's natural spacing and `**strong**` is not bolded.
+- **Inline styles:** OpenMono has no italic, so emphasis is a heavier weight. Styles and links in table cells are shown as plain text, and a block shows its Markdown source while you edit it.
 - **Concurrent writes:** the changed-on-disk check is not a lock. A change that lands between the check and the atomic rename, a very short window, is still overwritten. Bloodmark does not watch files, so a change is noticed only when you save.
 - **Power loss:** saves are atomic renames without fsync. A file is never left half-written, but a save made just before a power cut may be lost.
 
